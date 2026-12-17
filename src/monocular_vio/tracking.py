@@ -184,3 +184,25 @@ def propagate_track_ids(
     next_ids = previous_ids[keep]
     next_points = forward_points[keep]
     return next_ids, next_points
+
+
+def allocate_track_ids(
+    count: int, next_id: int,
+) -> tuple[np.ndarray, int]:
+    """Allocate count consecutive int64 IDs and return the next unused ID.
+
+    The caller starts next_id at zero for a new sequence and carries the
+    returned counter across frames. Dropping features never resets it.
+    """
+    if type(count) is not int or count < 0:
+        raise ValueError("count must be a nonnegative Python integer")
+    if type(next_id) is not int or next_id < 0:
+        raise ValueError("next_id must be a nonnegative Python integer")
+    if next_id + count > 2**63:
+        raise OverflowError("Feature IDs exceed the int64 range")
+    if count == 0:
+        return np.empty(0, dtype=np.int64), next_id
+
+    offsets = np.arange(count, dtype=np.int64)
+    new_ids = offsets + next_id
+    return new_ids, next_id + count
