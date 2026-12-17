@@ -1,7 +1,8 @@
 # Monocular Visual-Inertial SLAM
 
 An incremental Python implementation, beginning with EuRoC dataset inspection.
-Current checkpoint: Lesson 2 pinhole intrinsics loaded and validated.
+Current checkpoint: Lesson 2 pinhole intrinsics and radial-tangential
+distortion parameters loaded and validated.
 Lesson 1 environment, index loading, and grayscale decoding are complete.
 
 ## Repository layout
@@ -14,6 +15,7 @@ monocular-vio/
 ├── examples/
 │   └── inspect_euroc.py
 ├── tests/
+│   ├── test_camera_distortion.py
 │   ├── test_camera_intrinsics.py
 │   ├── test_euroc.py
 │   ├── test_euroc_index.py
@@ -161,6 +163,41 @@ height 480, matching the first image. Its intrinsic matrix is:
 [  0.000,   0.000,   1.000]
 ```
 
-This component consumes the pinhole intrinsics and resolution only. Lens
-distortion coefficients and camera-to-body extrinsics are introduced in
-subsequent components. Image pixels are unchanged by this calibration reader.
+The intrinsics reader consumes the pinhole parameters and resolution only.
+Distortion coefficients are loaded separately by `read_cam0_distortion`.
+Camera-to-body extrinsics will be introduced in a subsequent component.
+Image pixels are unchanged by these calibration readers.
+
+## Lesson 2 checkpoint: radial-tangential distortion parameters
+
+`RadTanDistortion` in `camera.py` stores four dimensionless parameters:
+`k1`, `k2` (radial) and `p1`, `p2` (tangential). Its `coefficients` property
+returns a fresh float64 vector in OpenCV order: `[k1, k2, p1, p2]`.
+Coefficients apply to normalized camera coordinates. Zero and negative values
+are valid; booleans, strings, NaN, and infinity are rejected.
+
+```python
+from monocular_vio.datasets.euroc import read_cam0_distortion
+
+distortion = read_cam0_distortion("/mnt/ubuntu-data/datasets/euroc/MH_01_easy")
+D = distortion.coefficients
+print(D)
+```
+
+The reader requires `distortion_model: radial-tangential` and exactly four
+coefficients. Missing or unsupported calibration is rejected rather than
+replaced with zero distortion. Both calibration readers share a private YAML
+helper that validates sensor and camera model identifiers.
+
+MH_01_easy returns:
+
+```text
+k1 = -0.28340811
+k2 =  0.07395907
+p1 =  0.00019359
+p2 =  0.0000176187114
+```
+
+Validated: all 52 tests pass, and the real cam0 calibration loads successfully
+through both readers. This checkpoint loads parameters only; image and point
+undistortion are introduced separately.

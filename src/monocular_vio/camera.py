@@ -48,3 +48,29 @@ class PinholeIntrinsics:
             ],
             dtype=np.float64,
         )
+
+
+@dataclass(frozen=True)
+class RadTanDistortion:
+    """Four-parameter radial-tangential distortion in normalized coordinates.
+
+    k1 and k2 are radial coefficients; p1 and p2 are tangential coefficients.
+    Coefficients are dimensionless and can be zero or negative. This class
+    stores calibration parameters; it does not transform points or images.
+    """
+
+    k1: float
+    k2: float
+    p1: float
+    p2: float
+
+    def __post_init__(self) -> None:
+        for name in ("k1", "k2", "p1", "p2"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(value):
+                raise ValueError(f"{name} must be a finite real number")
+
+    @property
+    def coefficients(self) -> np.ndarray:
+        """Return a fresh float64 vector [k1, k2, p1, p2] for OpenCV."""
+        return np.array([self.k1, self.k2, self.p1, self.p2], dtype=np.float64)
