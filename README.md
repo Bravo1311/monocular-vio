@@ -1,8 +1,8 @@
 # Monocular Visual-Inertial SLAM
 
 An incremental Python implementation, beginning with EuRoC dataset inspection.
-Current checkpoint: Lesson 2 pinhole intrinsics, distortion parameters,
-and single-image undistortion validated.
+Current checkpoint: Lesson 3 single-frame Shi-Tomasi detection validated.
+Lesson 2 intrinsics, distortion parameters, and image undistortion are complete.
 Lesson 1 environment, index loading, and grayscale decoding are complete.
 
 ## Repository layout
@@ -13,6 +13,7 @@ monocular-vio/
 ├── requirements.txt       # Editable development install shortcut
 ├── requirements-lock.txt  # Verified third-party dependency versions
 ├── examples/
+│   ├── detect_euroc.py
 │   ├── inspect_euroc.py
 │   └── undistort_euroc.py
 ├── tests/
@@ -21,11 +22,13 @@ monocular-vio/
 │   ├── test_camera_undistortion.py
 │   ├── test_euroc.py
 │   ├── test_euroc_index.py
-│   └── test_euroc_image.py
+│   ├── test_euroc_image.py
+│   └── test_features.py
 └── src/
     └── monocular_vio/
         ├── __init__.py
         ├── camera.py
+        ├── features.py
         └── datasets/
             ├── __init__.py
             └── euroc.py
@@ -252,3 +255,61 @@ preservation, independently calculated radial and tangential sample locations,
 and rejection of mismatched resolution or non-grayscale/non-uint8 input. The
 first real cam0 frame produces a corrected `(480, 752)` uint8 image with the
 original K. This validation does not use ground truth.
+
+## Lesson 3 checkpoint: Shi-Tomasi corner detection
+
+`detect_shi_tomasi` in `features.py` detects corners in one image and returns
+float32 coordinates with shape `(N, 2)`. Each row is `(u, v)`; a blank image
+returns an empty `(0, 2)` array. The example detects on the undistorted image,
+so its points use the original K and a zero-distortion model.
+
+Shi-Tomasi scores each patch using the smaller eigenvalue of its image-gradient
+matrix. Both image directions must contain intensity variation for a strong
+corner. The exposed parameters are:
+
+- `max_corners`: maximum number of returned points (default 300).
+- `quality_level`: threshold relative to the strongest corner score (0.01).
+- `min_distance`: minimum separation between detected points in pixels (15).
+- `block_size`: window size for the gradient matrix (7).
+
+The OpenCV call uses named arguments. Its fifth positional argument is the
+optional corners output, not `blockSize`. A regression test verifies that a
+non-default integration window affects detection on a synthetic rectangle.
+
+Run the first-frame baseline from the repository root:
+
+```bash
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/detect_euroc.py \
+  /mnt/ubuntu-data/datasets/euroc/MH_01_easy \
+  --min-distance 15 \
+  --output-dir /mnt/ubuntu-data/datasets/euroc/inspection/shi_tomasi_min15
+```
+
+This produces `corners.png`, float32 coordinates in `points.npy`, and
+`detection.json` with the frame timestamp, parameters, and camera model.
+Coordinates are rounded only when drawing the preview. Outputs stay outside
+Git. The example uses only image measurements and calibration.
+
+Validated: all 68 tests pass. On MH_01_easy frame 0, the baseline returns
+300 points, all within image bounds and at least 15 pixels apart. This is
+single-frame detection; temporal associations and persistent IDs are introduced
+with tracking.
+
+Exercise: repeat with `--min-distance 30` and an output directory ending in
+`shi_tomasi_min30`. Keep other parameters and the frame index unchanged.
+Compare the printed point count and the two overlays before moving to tracking.
+
+### Minimum-distance experiment result
+
+On MH_01_easy frame 0, with max_corners=300, quality_level=0.01, and block_size=7:
+
+| min_distance [pixels] | Detected corners |
+| --- | --- |
+| 15 | 300 |
+| 30 | 194 |
+
+Both saved point sets satisfy their spacing constraints. The frame and other
+parameters are identical. Increasing spacing gives a sparser selection while
+leaving the corner-score threshold unchanged. Minimum spacing does not enforce
+uniform coverage. The 15-pixel run reaches the 300-point budget, so its count
+alone does not reveal the total number of eligible candidates.
