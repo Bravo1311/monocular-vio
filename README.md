@@ -1,8 +1,8 @@
 # Monocular Visual-Inertial SLAM
 
 An incremental Python implementation, beginning with EuRoC dataset inspection.
-Current checkpoint: Lesson 2 pinhole intrinsics and radial-tangential
-distortion parameters loaded and validated.
+Current checkpoint: Lesson 2 pinhole intrinsics, distortion parameters,
+and single-image undistortion validated.
 Lesson 1 environment, index loading, and grayscale decoding are complete.
 
 ## Repository layout
@@ -13,10 +13,12 @@ monocular-vio/
 ├── requirements.txt       # Editable development install shortcut
 ├── requirements-lock.txt  # Verified third-party dependency versions
 ├── examples/
-│   └── inspect_euroc.py
+│   ├── inspect_euroc.py
+│   └── undistort_euroc.py
 ├── tests/
 │   ├── test_camera_distortion.py
 │   ├── test_camera_intrinsics.py
+│   ├── test_camera_undistortion.py
 │   ├── test_euroc.py
 │   ├── test_euroc_index.py
 │   └── test_euroc_image.py
@@ -120,8 +122,8 @@ Conventions established in Lesson 1:
 - Pixel coordinates are `(u, v)`, with u rightward and v downward from the
   top-left origin. NumPy indexing is `image[v, u]` and shape is `(height, width)`.
 - Intensities remain uint8 values in the range 0–255.
-- Images retain their original lens distortion; distortion handling is a
-  separate step after loading the pinhole intrinsics.
+- `load_grayscale` returns raw distorted images. `undistort_image` creates
+  a separate corrected image with the same K and a zero-distortion model.
 - Ground truth is not an input to either loader operation or the inspection tool.
 
 ## Lesson 2 checkpoint: pinhole intrinsics
@@ -199,5 +201,54 @@ p2 =  0.0000176187114
 ```
 
 Validated: all 52 tests pass, and the real cam0 calibration loads successfully
-through both readers. This checkpoint loads parameters only; image and point
-undistortion are introduced separately.
+through both readers. These readers load parameters only; image correction is handled by
+`undistort_image` below. Point undistortion will be introduced separately.
+
+## Lesson 2 checkpoint: single-image undistortion
+
+`undistort_image` in `camera.py` accepts a raw 2D uint8 image, its
+`PinholeIntrinsics`, and `RadTanDistortion`. Its dimensions must match the
+calibrated image size. The operation returns a separate image with the same
+shape and dtype; the input pixels are unchanged.
+
+```python
+from monocular_vio.camera import undistort_image
+
+corrected = undistort_image(raw, intrinsics, distortion)
+```
+
+The critical operation is:
+
+```python
+K = intrinsics.K
+corrected = cv2.undistort(raw, K, distortion.coefficients, newCameraMatrix=K)
+```
+
+For each ideal output pixel, OpenCV obtains normalized coordinates using
+K inverse, applies the radial-tangential model to find its raw-image location,
+and samples intensity using bilinear interpolation. This output-to-source
+mapping fills the output grid. Locations outside the source receive zero.
+
+The input model is `(K, D)` and the output model is `(K, zero distortion)`.
+The camera orientation and pixel indexing convention are unchanged. Keeping
+K and dimensions fixed can still change the visible field of view. Pair
+corrected pixels with the same K and zero distortion in later geometry;
+applying the original D again would correct distortion twice.
+
+Reproduce the first-frame comparison from the repository root:
+
+```bash
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/undistort_euroc.py \
+  /mnt/ubuntu-data/datasets/euroc/MH_01_easy \
+  --frame-index 0 \
+  --output-dir /mnt/ubuntu-data/datasets/euroc/inspection/undistortion
+```
+
+This writes `raw.png` and `undistorted.png` outside Git. A different frame can
+be selected with `--frame-index`.
+
+Validated: all 59 tests pass. Tests include zero-distortion identity, raw-input
+preservation, independently calculated radial and tangential sample locations,
+and rejection of mismatched resolution or non-grayscale/non-uint8 input. The
+first real cam0 frame produces a corrected `(480, 752)` uint8 image with the
+original K. This validation does not use ground truth.
