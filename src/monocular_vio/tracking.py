@@ -1,5 +1,7 @@
 """Sparse optical flow between two images, without persistent track state."""
 
+from numbers import Real
+
 import cv2
 import numpy as np
 
@@ -75,3 +77,83 @@ def track_lk(
     success = status.reshape(-1).astype(bool)
     
     return next_points, success
+
+
+def _points_in_image(points: np.ndarray, image_shape: tuple[int, int]) -> np.ndarray:
+    """Return a mask for finite points within a grayscale image's bounds."""
+    height, width = image_shape
+    return (
+        np.isfinite(points).all(axis=1)
+        & (points[:, 0] >= 0) & (points[:, 0] < width)
+        & (points[:, 1] >= 0) & (points[:, 1] < height)
+    )
+
+
+def track_lk_forward_backward(
+    previous_image: np.ndarray,
+    next_image: np.ndarray,
+    previous_points: np.ndarray,
+    *,
+    fb_threshold: float = 1.0,
+    window_size: tuple[int, int] = (21, 21),
+    max_level: int = 3,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Track forward and reject tracks with an inconsistent return position.
+
+    Inputs follow track_lk's image and point contracts. fb_threshold is a
+    finite nonnegative number of pixels in the undistorted image grid.
+
+    Returns:
+        forward_points: float32 (N, 2) candidates in original input row order.
+        keep: Boolean (N,) mask, requiring both LK passes, in-image finite
+            coordinates, and round-trip error <= fb_threshold.
+        fb_error: float32 (N,) round-trip distances in pixels. Failed or
+            unevaluated rows contain infinity, not a misleading zero.
+
+    Backward LK runs only on eligible forward tracks. The returned arrays
+    retain all N original rows, even when only a subset survives. This is a
+    consistency filter, not proof that a correspondence is physically correct.
+    """
+    if (
+        isinstance(fb_threshold, bool)
+        or not isinstance(fb_threshold, Real)
+        or not np.isfinite(fb_threshold)
+        or fb_threshold < 0
+    ):
+        raise ValueError("fb_threshold must be a finite nonnegative number of pixels")
+
+    forward_points, forward_status = track_lk(
+        previous_image, next_image, previous_points,
+        window_size=window_size, max_level=max_level,
+    )
+    count = len(previous_points)
+    keep = np.zeros(count, dtype=bool)
+    fb_error = np.full(count, np.inf, dtype=np.float32)
+    eligible = (
+        forward_status
+        & _points_in_image(previous_points, previous_image.shape)
+        & _points_in_image(forward_points, next_image.shape)
+    )
+    # Example: eligible=[True, False, True] gives original row indices [0, 2].
+    forward_indices = np.flatnonzero(eligible)
+    if len(forward_indices) == 0:
+        return forward_points, keep, fb_error
+
+    backward_points, backward_status = track_lk(
+        next_image, previous_image, forward_points[forward_indices],
+        window_size=window_size, max_level=max_level,
+    )
+    backward_valid = backward_status & _points_in_image(backward_points, previous_image.shape)
+    valid_indices = forward_indices[backward_valid]
+    if len(valid_indices) == 0:
+        return forward_points, keep, fb_error
+
+    # These two (M, 2) arrays now refer to the same M original tracks.
+    original_points = previous_points[valid_indices]
+    returned_points = backward_points[backward_valid]
+
+    round_trip_errors = np.linalg.norm(returned_points - original_points, axis = 1)
+    fb_error[valid_indices] = round_trip_errors
+    keep[valid_indices] = round_trip_errors <= fb_threshold
+
+    return forward_points, keep, fb_error
