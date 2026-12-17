@@ -1,7 +1,8 @@
 # Monocular Visual-Inertial SLAM
 
 An incremental Python implementation, beginning with EuRoC dataset inspection.
-Current checkpoint: Lesson 3 single-frame Shi-Tomasi detection validated.
+Current checkpoint: Lesson 4 forward pyramidal LK validated on one image pair.
+Lesson 3 Shi-Tomasi detection and its spacing experiment are complete.
 Lesson 2 intrinsics, distortion parameters, and image undistortion are complete.
 Lesson 1 environment, index loading, and grayscale decoding are complete.
 
@@ -15,6 +16,7 @@ monocular-vio/
 ├── examples/
 │   ├── detect_euroc.py
 │   ├── inspect_euroc.py
+│   ├── track_euroc.py
 │   └── undistort_euroc.py
 ├── tests/
 │   ├── test_camera_distortion.py
@@ -23,12 +25,14 @@ monocular-vio/
 │   ├── test_euroc.py
 │   ├── test_euroc_index.py
 │   ├── test_euroc_image.py
-│   └── test_features.py
+│   ├── test_features.py
+│   └── test_tracking.py
 └── src/
     └── monocular_vio/
         ├── __init__.py
         ├── camera.py
         ├── features.py
+        ├── tracking.py
         └── datasets/
             ├── __init__.py
             └── euroc.py
@@ -313,3 +317,74 @@ parameters are identical. Increasing spacing gives a sparser selection while
 leaving the corner-score threshold unchanged. Minimum spacing does not enforce
 uniform coverage. The 15-pixel run reaches the 300-point budget, so its count
 alone does not reveal the total number of eligible candidates.
+
+## Lesson 4 checkpoint: forward pyramidal Lucas-Kanade
+
+`track_lk` in `tracking.py` takes equal-size grayscale uint8 images and a
+float32 `(N, 2)` array of previous-frame points. It returns next-frame
+candidates shaped `(N, 2)` and a Boolean LK status vector shaped `(N,)`.
+Every row is retained in input order; rows whose status is false must not
+be used as image measurements.
+
+LK minimizes the patch intensity mismatch under a 2D translation. Linearized
+image gradients provide a local update; the pyramid estimates motion at coarse
+scales before refining at finer scales. Defaults are a 21x21 window, maxLevel=3
+(up to levels 0 through 3), and termination at 30 iterations or a displacement
+update smaller than 0.01 pixels. Both images in the example are undistorted
+with the same K and zero-distortion model.
+
+Reproduce the two-frame baseline:
+
+```bash
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/track_euroc.py \
+  /mnt/ubuntu-data/datasets/euroc/MH_01_easy \
+  --frame-index 0 --frame-step 1 \
+  --output-dir /mnt/ubuntu-data/datasets/euroc/inspection/lk_0_1
+```
+
+The example detects in the first frame and tracks those same points into the
+second. It writes:
+
+- `flow.png`: red starts, green ends, and yellow displacement segments drawn
+  on the second image. Coordinates are rounded only for drawing.
+- `tracks.npz`: all previous_points, next_points, lk_success, and drawable arrays.
+- `tracking.json`: indices, exact timestamps, parameters, counts, and camera model.
+
+The drawable mask combines LK success with finite, in-image endpoint checks.
+It is a visualization filter, not correspondence-quality verification. Use the
+same mask on both point arrays to retain their row correspondence.
+
+Validated: all 82 tests pass. Tests cover a known synthetic translation of
+(du,dv)=(3,-2) pixels, zero motion, textureless failure, empty and single-point
+inputs, noncontiguous point arrays, and invalid input rejection. The synthetic
+shift is a test oracle only; it is not supplied as an initial motion estimate.
+
+The real frame-0-to-frame-1 run reports:
+
+| Quantity | Result |
+| --- | --- |
+| Time interval | 0.049999872 s |
+| Detected input points | 300 |
+| LK solver successes | 299 |
+| Finite in-image successful endpoints | 294 |
+| Median displacement of drawable tracks | 3.5388 pixels |
+
+Five successful LK endpoints lie outside the image. LK status alone does not
+verify a correspondence. These results validate execution and data handling;
+real tracking accuracy has not been measured. Forward-backward consistency,
+persistent IDs, and sequence-level track management are subsequent components.
+The example uses camera measurements and calibration, without ground truth.
+
+Exercise: load `tracks.npz` and use `drawable` to select two aligned `(294, 2)`
+point arrays. Compute their displacement vectors without changing their order.
+
+The worked exercise is available as an import-safe command-line example:
+
+```bash
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/displacement_test.py \
+  /mnt/ubuntu-data/datasets/euroc/inspection/lk_0_1/tracks.npz
+```
+
+It applies the same mask to both arrays before subtracting them, producing
+294 displacement vectors for the saved baseline. The data path is supplied
+at runtime rather than hardcoded into the example.
