@@ -157,3 +157,30 @@ def track_lk_forward_backward(
     keep[valid_indices] = round_trip_errors <= fb_threshold
 
     return forward_points, keep, fb_error
+
+
+def propagate_track_ids(
+    previous_ids: np.ndarray,
+    forward_points: np.ndarray,
+    keep: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Carry the IDs of surviving tracks into the next frame.
+
+    Inputs share the same N rows: previous_ids is an int64 vector,
+    forward_points is a float32 (N, 2) array of next-frame (u, v) positions,
+    and keep is the Boolean mask from track_lk_forward_backward.
+
+    Return (next_ids, next_points) in input order, with shapes (M,) and
+    (M, 2), where M is the number of true entries in keep.
+    """
+    if previous_ids.ndim != 1 or previous_ids.dtype != np.int64:
+        raise ValueError("Expected a one-dimensional int64 ID array")
+    count = len(previous_ids)
+    if forward_points.shape != (count, 2) or forward_points.dtype != np.float32:
+        raise ValueError("Expected one float32 (u, v) position per ID")
+    if keep.shape != (count,) or keep.dtype != np.bool_:
+        raise ValueError("Expected one Boolean keep decision per ID")
+
+    next_ids = previous_ids[keep]
+    next_points = forward_points[keep]
+    return next_ids, next_points
