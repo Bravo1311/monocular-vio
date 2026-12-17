@@ -1,8 +1,8 @@
 # Monocular Visual-Inertial SLAM
 
 An incremental Python implementation, beginning with EuRoC dataset inspection.
-Current checkpoint: Lesson 1 complete — environment, camera-index loading,
-and on-demand grayscale decoding validated on MH_01_easy.
+Current checkpoint: Lesson 2 pinhole intrinsics loaded and validated.
+Lesson 1 environment, index loading, and grayscale decoding are complete.
 
 ## Repository layout
 
@@ -14,12 +14,14 @@ monocular-vio/
 ├── examples/
 │   └── inspect_euroc.py
 ├── tests/
+│   ├── test_camera_intrinsics.py
 │   ├── test_euroc.py
 │   ├── test_euroc_index.py
 │   └── test_euroc_image.py
 └── src/
     └── monocular_vio/
         ├── __init__.py
+        ├── camera.py
         └── datasets/
             ├── __init__.py
             └── euroc.py
@@ -27,7 +29,7 @@ monocular-vio/
 
 The repository is named `monocular-vio`; its Python import is `monocular_vio`.
 The camera-index reader, on-demand grayscale decoder, and synthetic tests
-are implemented. Camera calibration is the next lesson.
+are implemented. Camera calibration is introduced in Lesson 2.
 
 ## Development environment
 
@@ -116,5 +118,49 @@ Conventions established in Lesson 1:
 - Pixel coordinates are `(u, v)`, with u rightward and v downward from the
   top-left origin. NumPy indexing is `image[v, u]` and shape is `(height, width)`.
 - Intensities remain uint8 values in the range 0–255.
-- Images retain their original lens distortion; calibration is introduced next.
+- Images retain their original lens distortion; distortion handling is a
+  separate step after loading the pinhole intrinsics.
 - Ground truth is not an input to either loader operation or the inspection tool.
+
+## Lesson 2 checkpoint: pinhole intrinsics
+
+`PinholeIntrinsics` in `camera.py` stores width, height, fx, fy, cx, and cy.
+Its `K` property constructs a fresh float64 matrix:
+
+```text
+[fx,  0, cx]
+[ 0, fy, cy]
+[ 0,  0,  1]
+```
+
+The EuRoC adapter reads `mav0/cam0/sensor.yaml` using `yaml.safe_load`:
+
+```python
+from monocular_vio.datasets.euroc import read_cam0_intrinsics
+
+intrinsics = read_cam0_intrinsics("/mnt/ubuntu-data/datasets/euroc/MH_01_easy")
+print(intrinsics.width, intrinsics.height)
+print(intrinsics.K)
+```
+
+Resolution is `[width, height]`; NumPy image shape is `(height, width)`.
+The intrinsic order is `[fx, fy, cx, cy]`, all in pixels. The camera frame uses
+x right, y down, z forward. Ideal projection is u = fx * X/Z + cx,
+v = fy * Y/Z + cy. Raw distorted image points require distortion handling.
+
+The loader checks the sensor/camera model identifiers, positive integer image
+sizes, positive focal lengths, and finite numeric intrinsic parameters. It
+reports malformed YAML and missing files rather than substituting defaults.
+
+Validated: all 38 tests pass, and MH_01_easy calibration reports width 752,
+height 480, matching the first image. Its intrinsic matrix is:
+
+```text
+[458.654,   0.000, 367.215]
+[  0.000, 457.296, 248.375]
+[  0.000,   0.000,   1.000]
+```
+
+This component consumes the pinhole intrinsics and resolution only. Lens
+distortion coefficients and camera-to-body extrinsics are introduced in
+subsequent components. Image pixels are unchanged by this calibration reader.

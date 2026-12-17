@@ -6,6 +6,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import yaml
+
+from monocular_vio.camera import PinholeIntrinsics
 
 
 @dataclass(frozen=True)
@@ -116,3 +119,45 @@ def load_grayscale(record: CameraRecord) -> np.ndarray:
         raise ValueError(f"Cannot decode image: {record.image_path}")
 
     return image
+
+
+def read_cam0_intrinsics(sequence_dir: str | Path) -> PinholeIntrinsics:
+    """Load pinhole intrinsics and image resolution from cam0/sensor.yaml.
+
+    The sequence directory must contain mav0/. EuRoC stores resolution as
+    [width, height] and intrinsics as [fx, fy, cx, cy]. Only these parameters
+    and their sensor/camera model identifiers are consumed by this function.
+    Distortion and camera-to-body extrinsics are separate calibration fields.
+
+    Raises:
+        FileNotFoundError: If sensor.yaml is missing.
+        ValueError: If YAML, model identifiers, dimensions, or intrinsics
+            are malformed or unsupported.
+    """
+    sequence_dir = Path(sequence_dir).expanduser().resolve()
+    yaml_path = sequence_dir / "mav0" / "cam0" / "sensor.yaml"
+    with yaml_path.open(encoding="utf-8-sig") as stream:
+        try:
+            data = yaml.safe_load(stream)
+        except yaml.YAMLError as error:
+            raise ValueError(f"{yaml_path}: invalid YAML") from error
+
+    if not isinstance(data, dict):
+        raise ValueError(f"{yaml_path}: expected a YAML mapping")
+    if data.get("sensor_type") != "camera":
+        raise ValueError(f"{yaml_path}: expected sensor_type 'camera'")
+    if data.get("camera_model") != "pinhole":
+        raise ValueError(f"{yaml_path}: expected camera_model 'pinhole'")
+    for key, count in (("resolution", 2), ("intrinsics", 4)):
+        values = data.get(key)
+        if not isinstance(values, list) or len(values) != count:
+            raise ValueError(f"{yaml_path}: {key} must contain exactly {count} values")
+
+    width, height = data["resolution"]
+    fx, fy, cx, cy = data["intrinsics"]
+    try:
+        return PinholeIntrinsics(
+            width=width, height=height, fx=fx, fy=fy, cx=cx, cy=cy
+        )
+    except ValueError as error:
+        raise ValueError(f"{yaml_path}: {error}") from error
