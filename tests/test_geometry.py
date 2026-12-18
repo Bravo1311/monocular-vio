@@ -6,6 +6,7 @@ import pytest
 
 from monocular_vio.geometry import (
     estimate_essential_matrix, match_observations, recover_relative_pose,
+    triangulate_two_view,
 )
 
 
@@ -142,3 +143,45 @@ def test_recover_pose_rejects_unsuccessful_cheirality_check(synthetic_views, mon
     ))
     with pytest.raises(RuntimeError, match="cheirality"):
         recover_relative_pose(E, p0, p1, K, keep)
+
+
+def test_triangulates_known_points_in_camera_zero_frame():
+    K = np.array([[458.654, 0, 367.215], [0, 457.296, 248.375], [0, 0, 1.0]])
+    R, _ = cv2.Rodrigues(np.array([0.03, -0.07, 0.02]))
+    t = np.array([0.65, -0.1, 0.2])
+    expected = np.array([[1.0, 0.2, 4.0], [-0.5, 1.0, 6.0], [0.2, -0.8, 8.0]])
+
+    def project(xyz):
+        h = xyz @ K.T
+        return h[:, :2] / h[:, 2:]
+
+    p0 = project(expected)
+    p1 = project(expected @ R.T + t)
+    xyz, valid = triangulate_two_view(p0, p1, K, R, t)
+
+    assert xyz.shape == (3, 3)
+    assert xyz.dtype == np.float64
+    assert valid.dtype == np.bool_
+    assert valid.all()
+    np.testing.assert_allclose(xyz, expected, atol=1e-8, rtol=0)
+
+
+def test_triangulation_rejects_negative_depth_and_points_at_infinity():
+    K = np.eye(3)
+    R = np.eye(3)
+    t = np.array([1.0, 0.0, 0.0])
+    # Positive depth, negative depth, then equal rays at infinity.
+    p0 = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    p1 = np.array([[0.2, 0.0], [-0.2, 0.0], [0.0, 0.0]])
+    xyz, valid = triangulate_two_view(p0, p1, K, R, t)
+    assert xyz.shape == (3, 3)
+    np.testing.assert_array_equal(valid, [True, False, False])
+    np.testing.assert_allclose(xyz[0], [0, 0, 5], atol=1e-8)
+    assert np.isnan(xyz[2]).all()
+
+
+def test_triangulation_empty_input_preserves_shapes():
+    points = np.empty((0, 2), dtype=np.float32)
+    xyz, valid = triangulate_two_view(points, points, np.eye(3), np.eye(3), np.array([1., 0., 0.]))
+    assert xyz.shape == (0, 3)
+    assert valid.shape == (0,)

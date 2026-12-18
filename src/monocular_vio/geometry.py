@@ -153,3 +153,59 @@ def recover_relative_pose(
         raise RuntimeError("Pose recovery has insufficient cheirality inliers")
     t = t.reshape(3)
     return R, t, pose_inliers
+
+
+def triangulate_two_view(
+    points0: np.ndarray,
+    points1: np.ndarray,
+    K: np.ndarray,
+    R10: np.ndarray,
+    t10: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Triangulate paired undistorted pixels in camera 0 coordinates.
+
+    X1 = R10 @ X0 + t10. The translation sets reconstruction scale.
+    Returns float64 points shaped (N, 3) and an aligned Boolean valid mask
+    requiring finite coordinates and positive depth in both cameras.
+    Rows with no finite Euclidean solution contain NaN. Parallax and
+    reprojection-error filtering are separate operations.
+    """
+    if points0.ndim != 2 or points0.shape[1] != 2 or points0.shape != points1.shape:
+        raise ValueError("Expected corresponding (N, 2) point arrays")
+    for points in (points0, points1):
+        if points.dtype not in (np.float32, np.float64) or not np.isfinite(points).all():
+            raise ValueError("Expected finite floating-point coordinates")
+    if K.shape != (3, 3) or not np.isfinite(K).all():
+        raise ValueError("Expected a valid camera matrix K")
+    if R10.shape != (3, 3) or not np.isfinite(R10).all():
+        raise ValueError("Expected a finite 3x3 rotation matrix")
+    if t10.shape != (3,) or not np.isfinite(t10).all() or np.linalg.norm(t10) == 0:
+        raise ValueError("Expected a finite nonzero translation shaped (3,)")
+    if len(points0) == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty(0, dtype=bool)
+
+    # Construct projection matrices
+    P0 = K @ np.column_stack((np.eye(3), np.zeros(3)))
+    P1 = K @ np.column_stack((R10, t10))
+    
+    # Triangulate corresponding image points
+    homogeneous = cv2.triangulatePoints(
+        P0.astype(np.float64),
+        P1.astype(np.float64),
+        points0.T.astype(np.float64),
+        points1.T.astype(np.float64),
+    )
+
+    # Convert (X, Y, Z, W) to Cartesian coordinates, avoiding division by zero.
+    w = homogeneous[3]
+    finite = np.isfinite(homogeneous).all(axis=0) & (np.abs(w) > 1e-10)
+    xyz = np.full((len(points0), 3), np.nan, dtype=np.float64)
+    xyz[finite] = (homogeneous[:3, finite] / w[finite]).T
+
+    # Check depths using the same frame convention as the projection matrices.
+    xyz1 = xyz @ R10.T + t10
+    valid = (
+        finite & np.isfinite(xyz).all(axis=1) & np.isfinite(xyz1).all(axis=1)
+        & (xyz[:, 2] > 0) & (xyz1[:, 2] > 0)
+    )
+    return xyz, valid
