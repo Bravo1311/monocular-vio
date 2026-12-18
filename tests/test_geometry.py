@@ -4,7 +4,9 @@ import cv2
 import numpy as np
 import pytest
 
-from monocular_vio.geometry import estimate_essential_matrix, match_observations
+from monocular_vio.geometry import (
+    estimate_essential_matrix, match_observations, recover_relative_pose,
+)
 
 
 def test_matches_shuffled_ids_and_drops_nonshared_observations():
@@ -97,3 +99,46 @@ def test_essential_matrix_rejects_failed_solver(synthetic_views, monkeypatch):
     monkeypatch.setattr(cv2, "findEssentialMat", lambda *args, **kwargs: (None, None))
     with pytest.raises(RuntimeError, match="single matrix"):
         estimate_essential_matrix(p0, p1, K)
+
+
+def test_recover_pose_from_estimated_essential_matrix(synthetic_views):
+    p0, p1, K, _ = synthetic_views
+    cv2.setRNGSeed(42)
+    E, keep = estimate_essential_matrix(p0, p1, K)
+    original_keep = keep.copy()
+    R, t, pose_keep = recover_relative_pose(E, p0, p1, K, keep)
+
+    # Synthetic motion is an independent test oracle.
+    expected_R, _ = cv2.Rodrigues(np.array([0.03, -0.07, 0.02]))
+    expected_t = np.array([0.65, -0.1, 0.2])
+    expected_t /= np.linalg.norm(expected_t)
+    rotation_error = np.arccos(np.clip((np.trace(R @ expected_R.T) - 1) / 2, -1, 1))
+    assert rotation_error < np.deg2rad(2)
+    assert np.dot(t, expected_t) > 0.98
+    assert t.shape == (3,)
+    np.testing.assert_allclose(np.linalg.norm(t), 1.0, atol=1e-8)
+    np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-8)
+    np.testing.assert_allclose(np.linalg.det(R), 1.0, atol=1e-8)
+    assert pose_keep.dtype == np.bool_
+    assert pose_keep.shape == keep.shape
+    assert np.all(~pose_keep | keep)
+    assert pose_keep[:100].sum() >= 90
+    np.testing.assert_array_equal(keep, original_keep)
+
+
+def test_recover_pose_rejects_insufficient_ransac_inliers(synthetic_views):
+    p0, p1, K, E = synthetic_views
+    keep = np.zeros(len(p0), dtype=bool)
+    with pytest.raises(ValueError, match="five RANSAC"):
+        recover_relative_pose(E, p0, p1, K, keep)
+
+
+def test_recover_pose_rejects_unsuccessful_cheirality_check(synthetic_views, monkeypatch):
+    p0, p1, K, E = synthetic_views
+    keep = np.ones(len(p0), dtype=bool)
+    monkeypatch.setattr(cv2, "recoverPose", lambda *args, **kwargs: (
+        0, np.eye(3), np.array([[1.0], [0.0], [0.0]]),
+        np.zeros((len(p0), 1), dtype=np.uint8),
+    ))
+    with pytest.raises(RuntimeError, match="cheirality"):
+        recover_relative_pose(E, p0, p1, K, keep)

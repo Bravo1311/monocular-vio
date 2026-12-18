@@ -103,3 +103,53 @@ def estimate_essential_matrix(
     if inliers.shape != (len(points0),) or inliers.sum() < 5:
         raise RuntimeError("Essential matrix estimation has insufficient inliers")
     return E, inliers
+
+
+def recover_relative_pose(
+    E: np.ndarray,
+    points0: np.ndarray,
+    points1: np.ndarray,
+    K: np.ndarray,
+    inliers: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Recover relative rotation, unit translation and a refined inlier mask.
+
+    Use the same undistorted pixel arrays and K as essential estimation.
+    Return R10 shaped (3, 3), t10 shaped (3,), and a Boolean (N,) mask.
+    X1 = R10 @ X0 + t10 in the chosen monocular scale. The center of
+    camera 1 expressed in camera 0 is -R10.T @ t10.
+
+    OpenCV selects a pose using positive-depth and finite-distance checks.
+    It modifies its input/output mask, so pass a separate uint8 array.
+    """
+    if E.shape != (3, 3) or not np.isfinite(E).all() or np.linalg.norm(E) == 0:
+        raise ValueError("Expected a finite nonzero 3x3 essential matrix")
+    if points0.ndim != 2 or points0.shape[1] != 2 or points0.shape != points1.shape:
+        raise ValueError("Expected corresponding (N, 2) point arrays")
+    for points in (points0, points1):
+        if points.dtype not in (np.float32, np.float64) or not np.isfinite(points).all():
+            raise ValueError("Expected finite floating-point coordinates")
+    if K.shape != (3, 3) or not np.isfinite(K).all():
+        raise ValueError("Expected a valid camera matrix K")
+    if inliers.shape != (len(points0),) or inliers.dtype != np.bool_:
+        raise ValueError("Expected a Boolean inlier mask aligned with the points")
+    if inliers.sum() < 5:
+        raise ValueError("At least five RANSAC inliers are required")
+
+    pose_input_mask = inliers.astype(np.uint8).reshape(-1, 1)
+
+    count, R, t, mask = cv2.recoverPose(
+        E,
+        points0,
+        points1,
+        cameraMatrix=K,
+        mask=pose_input_mask,
+    )
+
+    if R is None or t is None or mask is None or count < 5:
+        raise RuntimeError("Pose recovery has insufficient cheirality inliers")
+    pose_inliers = mask.reshape(-1).astype(bool) & inliers
+    if pose_inliers.sum() < 5:
+        raise RuntimeError("Pose recovery has insufficient cheirality inliers")
+    t = t.reshape(3)
+    return R, t, pose_inliers
