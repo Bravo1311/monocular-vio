@@ -1,9 +1,10 @@
 """Tests for associating observations across two camera frames."""
 
+import cv2
 import numpy as np
 import pytest
 
-from monocular_vio.geometry import match_observations
+from monocular_vio.geometry import estimate_essential_matrix, match_observations
 
 
 def test_matches_shuffled_ids_and_drops_nonshared_observations():
@@ -39,3 +40,60 @@ def test_duplicate_ids_are_rejected():
     points = np.zeros((2, 2), dtype=np.float32)
     with pytest.raises(ValueError, match="unique"):
         match_observations(ids, points, ids, points)
+
+
+@pytest.fixture
+def synthetic_views():
+    """Generate image observations with known motion and 20 false matches."""
+    rng = np.random.default_rng(42)
+    K = np.array([[458.654, 0, 367.215], [0, 457.296, 248.375], [0, 0, 1.0]])
+    X0 = rng.uniform([-2, -1.5, 4], [2, 1.5, 10], (120, 3))
+    R, _ = cv2.Rodrigues(np.array([0.03, -0.07, 0.02]))
+    t = np.array([0.65, -0.1, 0.2])
+    X1 = X0 @ R.T + t
+
+    def project(X):
+        pixels = X @ K.T
+        return pixels[:, :2] / pixels[:, 2:]
+
+    p0, p1 = project(X0), project(X1)
+    p0 += rng.normal(0, 0.08, p0.shape)
+    p1 += rng.normal(0, 0.08, p1.shape)
+    p1[-20:] = rng.uniform([0, 0], [752, 480], (20, 2))
+
+    # Used only as a test oracle, not as estimator input.
+    tx, ty, tz = t
+    E_true = np.array([[0, -tz, ty], [tz, 0, -tx], [-ty, tx, 0]]) @ R
+    return p0, p1, K, E_true
+
+
+def test_essential_matrix_agrees_with_known_motion_and_rejects_outliers(synthetic_views):
+    p0, p1, K, E_true = synthetic_views
+    cv2.setRNGSeed(42)
+
+    E, keep = estimate_essential_matrix(p0, p1, K)
+
+    assert E.shape == (3, 3)
+    assert keep.shape == (120,)
+    assert keep.dtype == np.bool_
+    assert int(keep[:100].sum()) >= 90
+    assert int(keep[100:].sum()) <= 3
+    # E has an arbitrary nonzero scale and sign. Compare normalized matrices.
+    agreement = abs(np.sum(E * E_true)) / (np.linalg.norm(E) * np.linalg.norm(E_true))
+    assert agreement > 0.98
+    singular_values = np.linalg.svd(E, compute_uv=False)
+    assert singular_values[2] < singular_values[0] * 1e-6
+    np.testing.assert_allclose(singular_values[0], singular_values[1], rtol=1e-6)
+
+
+def test_essential_matrix_rejects_too_few_points(synthetic_views):
+    p0, p1, K, _ = synthetic_views
+    with pytest.raises(ValueError, match="eight"):
+        estimate_essential_matrix(p0[:4], p1[:4], K)
+
+
+def test_essential_matrix_rejects_failed_solver(synthetic_views, monkeypatch):
+    p0, p1, K, _ = synthetic_views
+    monkeypatch.setattr(cv2, "findEssentialMat", lambda *args, **kwargs: (None, None))
+    with pytest.raises(RuntimeError, match="single matrix"):
+        estimate_essential_matrix(p0, p1, K)
