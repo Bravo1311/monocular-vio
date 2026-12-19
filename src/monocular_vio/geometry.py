@@ -35,11 +35,11 @@ def match_observations(
     common_ids, indices0, indices1 = np.intersect1d(
         ids0, ids1, return_indices=True
     )
-    
+
     # 3. Extract matching coordinates
     matched0 = points0[indices0]
     matched1 = points1[indices1]
-    
+
     return common_ids, matched0, matched1
 
 
@@ -187,7 +187,7 @@ def triangulate_two_view(
     # Construct projection matrices
     P0 = K @ np.column_stack((np.eye(3), np.zeros(3)))
     P1 = K @ np.column_stack((R10, t10))
-    
+
     # Triangulate corresponding image points
     homogeneous = cv2.triangulatePoints(
         P0.astype(np.float64),
@@ -209,3 +209,151 @@ def triangulate_two_view(
         & (xyz[:, 2] > 0) & (xyz1[:, 2] > 0)
     )
     return xyz, valid
+
+
+def triangulation_parallax_deg(
+    xyz: np.ndarray,
+    R10: np.ndarray,
+    t10: np.ndarray,
+) -> np.ndarray:
+    """Return one viewing-ray angle in degrees per camera-0 landmark.
+
+    Camera 0 is at the origin and camera 1 is at -R10.T @ t10.
+    Both rays are expressed in camera 0 coordinates. Undefined angles
+    (nonfinite points or points at a camera center) are represented by NaN.
+    The angles are invariant under a common positive scale change.
+    """
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise ValueError("Expected 3D points shaped (N, 3)")
+    if R10.shape != (3, 3) or not np.isfinite(R10).all():
+        raise ValueError("Expected a finite 3x3 rotation matrix")
+    if t10.shape != (3,) or not np.isfinite(t10).all():
+        raise ValueError("Expected a finite translation shaped (3,)")
+
+    center1 = -R10.T @ t10
+    rays0 = xyz
+    rays1 = xyz - center1
+    lengths0 = np.linalg.norm(rays0, axis=1)
+    lengths1 = np.linalg.norm(rays1, axis=1)
+    valid = (
+        np.isfinite(rays0).all(axis=1) & np.isfinite(rays1).all(axis=1)
+        & np.isfinite(lengths0) & np.isfinite(lengths1)
+        & (lengths0 > 0) & (lengths1 > 0)
+    )
+    angles = np.full(len(xyz), np.nan, dtype=np.float64)
+    if not valid.any():
+        return angles
+
+    unit0 = rays0[valid] / lengths0[valid, None]
+    unit1 = rays1[valid] / lengths1[valid, None]
+
+    cos_theta = np.sum(unit0 * unit1, axis=1)
+    cos_theta = np.clip(cos_theta, -1.0, 1.0)
+
+    theta_rad = np.arccos(cos_theta)
+    angles[valid] = np.degrees(theta_rad)
+
+    return angles
+
+
+def project_points(xyz_camera: np.ndarray, K: np.ndarray) -> np.ndarray:
+    """Project camera-frame 3D points into ideal pinhole pixel coordinates.
+
+    Input shape is (N, 3), output shape is (N, 2), with float64 coordinates.
+    Points with nonpositive depth or nonfinite coordinates produce NaN rows.
+    The input points must already be expressed in the camera's optical frame.
+    """
+    if xyz_camera.ndim != 2 or xyz_camera.shape[1] != 3:
+        raise ValueError("Expected camera-frame points shaped (N, 3)")
+    if (
+        K.shape != (3, 3) or not np.isfinite(K).all()
+        or not np.array_equal(K[2], [0, 0, 1])
+        or K[0, 0] <= 0 or K[1, 1] <= 0
+    ):
+        raise ValueError("Expected valid pinhole intrinsics K")
+
+    valid = np.isfinite(xyz_camera).all(axis=1) & (xyz_camera[:, 2] > 0)
+    pixels = np.full((len(xyz_camera), 2), np.nan, dtype=np.float64)
+    if not valid.any():
+        return pixels
+
+    homogeneous = xyz_camera[valid] @ K.T
+
+    pixels[valid] = homogeneous[:, :2] / homogeneous[:, 2:3]
+    return pixels
+
+
+def two_view_reprojection_errors(
+    xyz: np.ndarray,
+    points0: np.ndarray,
+    points1: np.ndarray,
+    K: np.ndarray,
+    R10: np.ndarray,
+    t10: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return one pixel-distance error per landmark for each camera.
+
+    xyz is expressed in camera 0 coordinates. All three input point arrays
+    have matching rows. Each returned error vector is shaped (N,).
+    Unprojectable points have infinite errors in the affected camera.
+    """
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise ValueError("Expected 3D points shaped (N, 3)")
+    for points in (points0, points1):
+        if points.shape != (len(xyz), 2) or not np.isfinite(points).all():
+            raise ValueError("Expected finite pixel observations aligned with landmarks")
+    if R10.shape != (3, 3) or not np.isfinite(R10).all():
+        raise ValueError("Expected a finite 3x3 rotation matrix")
+    if t10.shape != (3,) or not np.isfinite(t10).all():
+        raise ValueError("Expected a finite translation shaped (3,)")
+
+    predicted0 = project_points(xyz, K)
+    xyz1 = xyz @ R10.T + t10
+    predicted1 = project_points(xyz1, K)
+
+    errors0 = np.linalg.norm(predicted0 - points0, axis=1)
+    errors1 = np.linalg.norm(predicted1 - points1, axis=1)
+
+    errors0[~np.isfinite(errors0)] = np.inf
+    errors1[~np.isfinite(errors1)] = np.inf
+    return errors0, errors1
+
+
+def landmark_quality_mask(
+    depth_valid: np.ndarray,
+    parallax_deg: np.ndarray,
+    errors0: np.ndarray,
+    errors1: np.ndarray,
+    *,
+    min_parallax_deg: float = 2.0,
+    max_error_px: float = 1.0,
+) -> np.ndarray:
+    """Combine landmark quality checks into one aligned Boolean mask.
+
+    Require positive depth in both cameras, sufficient finite parallax,
+    and finite nonnegative reprojection errors within the threshold in
+    both images. Every input has shape (N,).
+    """
+    if depth_valid.ndim != 1 or depth_valid.dtype != np.bool_:
+        raise ValueError("Expected a one-dimensional Boolean depth mask")
+    if any(values.shape != depth_valid.shape for values in (parallax_deg, errors0, errors1)):
+        raise ValueError("Quality arrays must have matching shapes")
+    if not np.isfinite(min_parallax_deg) or not 0 <= min_parallax_deg <= 180:
+        raise ValueError("min_parallax_deg must be between 0 and 180")
+    if not np.isfinite(max_error_px) or max_error_px < 0:
+        raise ValueError("max_error_px must be finite and nonnegative")
+
+    finite = (
+        np.isfinite(parallax_deg) & np.isfinite(errors0) & np.isfinite(errors1)
+        & (parallax_deg <= 180) & (errors0 >= 0) & (errors1 >= 0)
+    )
+
+    # YOUR IMPLEMENTATION:
+    # Combine depth_valid and finite with the three inclusive threshold checks.
+    # Return one Boolean value for each input landmark.
+    return (
+        depth_valid & finite
+        & (parallax_deg >= min_parallax_deg)
+        & (errors0 <= max_error_px)
+        & (errors1 <= max_error_px)
+    )

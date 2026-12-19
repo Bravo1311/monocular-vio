@@ -6,7 +6,8 @@ import pytest
 
 from monocular_vio.geometry import (
     estimate_essential_matrix, match_observations, recover_relative_pose,
-    triangulate_two_view,
+    triangulate_two_view, triangulation_parallax_deg, project_points,
+    two_view_reprojection_errors, landmark_quality_mask,
 )
 
 
@@ -185,3 +186,96 @@ def test_triangulation_empty_input_preserves_shapes():
     xyz, valid = triangulate_two_view(points, points, np.eye(3), np.eye(3), np.array([1., 0., 0.]))
     assert xyz.shape == (0, 3)
     assert valid.shape == (0,)
+
+
+def test_parallax_uses_camera_centers_in_same_frame():
+    R, _ = cv2.Rodrigues(np.array([0.0, 0.4, 0.0]))
+    center = np.array([2.0, 0.0, 0.0])
+    t = -R @ center
+    xyz = np.array([[1.0, 0.0, 1.0], [1.0, 0.0, 1000.0]])
+    angles = triangulation_parallax_deg(xyz, R, t)
+    assert angles.shape == (2,)
+    np.testing.assert_allclose(angles[0], 90.0, atol=1e-8)
+    np.testing.assert_allclose(angles[1], np.degrees(2 * np.arctan(0.001)), atol=1e-8)
+    np.testing.assert_allclose(triangulation_parallax_deg(xyz * 4, R, t * 4), angles, atol=1e-8)
+
+
+def test_parallax_marks_undefined_rays_without_reordering():
+    xyz = np.array([[0, 0, 0], [1, 0, 1], [2, 0, 0], [np.nan, 0, 0]])
+    angles = triangulation_parallax_deg(xyz, np.eye(3), np.array([-2., 0, 0]))
+    assert np.isnan(angles[[0, 2, 3]]).all()
+    np.testing.assert_allclose(angles[1], 90.0, atol=1e-8)
+
+
+def test_empty_parallax_returns_empty_vector():
+    angles = triangulation_parallax_deg(np.empty((0, 3)), np.eye(3), np.array([-1., 0, 0]))
+    assert angles.shape == (0,)
+
+
+def test_project_points_uses_pinhole_projection():
+    K = np.array([[400., 0, 320.], [0, 500., 240.], [0, 0, 1.]])
+    xyz = np.array([[0, 0, 4], [1, -2, 5], [-2, 1, 4]], dtype=np.float64)
+    pixels = project_points(xyz, K)
+    np.testing.assert_allclose(pixels, [[320, 240], [400, 40], [120, 365]], atol=1e-10)
+    assert pixels.shape == (3, 2)
+    assert pixels.dtype == np.float64
+
+
+def test_project_points_preserves_invalid_rows():
+    xyz = np.array([[0., 0., 0.], [1., 2., 4.], [0., 0., -1.], [np.nan, 0., 2.]])
+    pixels = project_points(xyz, np.eye(3))
+    assert np.isnan(pixels[[0, 2, 3]]).all()
+    np.testing.assert_allclose(pixels[1], [0.25, 0.5])
+
+
+def test_project_empty_points():
+    assert project_points(np.empty((0, 3)), np.eye(3)).shape == (0, 2)
+
+
+def test_reprojection_error_uses_two_camera_frames():
+    K = np.array([[100., 0, 20.], [0, 200., 30.], [0, 0, 1.]])
+    R = np.array([[0., -1, 0], [1., 0, 0], [0., 0, 1]])
+    t = np.array([1., 0., 1.])
+    xyz = np.array([[1., 0, 2]])
+    # Camera 0 predicts (70,30), camera 1 predicts (20+100/3,30+200/3).
+    p0 = np.array([[73., 34.]])
+    p1 = np.array([[20 + 100/3 - 6, 30 + 200/3 + 8]])
+    e0, e1 = two_view_reprojection_errors(xyz, p0, p1, K, R, t)
+    assert e0.shape == e1.shape == (1,)
+    np.testing.assert_allclose(e0, [5.], atol=1e-10)
+    np.testing.assert_allclose(e1, [10.], atol=1e-10)
+
+
+def test_reprojection_error_marks_invalid_depth_as_infinity():
+    xyz = np.array([[0., 0., 1.], [0., 0., 3.], [np.nan, 0., 1.]])
+    pixels = np.zeros((3, 2))
+    e0, e1 = two_view_reprojection_errors(
+        xyz, pixels, pixels, np.eye(3), np.eye(3), np.array([0., 0., -2.])
+    )
+    np.testing.assert_array_equal(e0, [0., 0., np.inf])
+    np.testing.assert_array_equal(e1, [np.inf, 0., np.inf])
+
+
+def test_landmark_quality_requires_all_checks_and_accepts_threshold_boundary():
+    depth = np.array([True, False, True, True, True, True, True, True, True, True])
+    angles = np.array([2., 4, 1, 4, 4, np.nan, 4, np.inf, 4, 181])
+    e0 = np.array([1., 0, 0, 2, 0, 0, np.inf, 0, -1, 0])
+    e1 = np.array([1., 0, 0, 0, 2, 0, 0, 0, 0, 0])
+    keep = landmark_quality_mask(depth, angles, e0, e1)
+    np.testing.assert_array_equal(keep, [True] + [False] * 9)
+    assert keep.dtype == np.bool_
+
+
+def test_landmark_quality_respects_custom_thresholds():
+    depth = np.array([True, True])
+    angles = np.array([1., 3.])
+    errors = np.array([0.5, 1.5])
+    keep = landmark_quality_mask(
+        depth, angles, errors, errors, min_parallax_deg=1., max_error_px=2.
+    )
+    np.testing.assert_array_equal(keep, [True, True])
+
+
+def test_landmark_quality_rejects_misaligned_inputs():
+    with pytest.raises(ValueError, match="matching shapes"):
+        landmark_quality_mask(np.ones(2, dtype=bool), np.ones(3), np.zeros(2), np.zeros(2))
