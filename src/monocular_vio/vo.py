@@ -281,6 +281,7 @@ class MonocularVO:
         latest = self.keyframes[-1]
         reason = keyframe_reason(
             latest.observations, ids, points, self._frame_index - latest.index,
+            rotation=self.pose.relative_to(latest.pose).R, K=self.K,
             min_parallax_px=self.keyframe_parallax_px,
             min_tracked_ratio=self.keyframe_tracked_ratio,
         )

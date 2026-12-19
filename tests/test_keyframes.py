@@ -61,3 +61,49 @@ def test_rejects_misaligned_inputs():
         keyframe_reason(reference, ids, points[:-1], 5)
     with pytest.raises(ValueError):
         keyframe_reason(reference, ids, points, 0)
+
+
+import cv2  # noqa: E402
+
+from monocular_vio.geometry import project_points  # noqa: E402
+from monocular_vio.keyframes import rotation_compensated_shifts  # noqa: E402
+
+K = np.array([[458.0, 0, 376], [0, 458.0, 240], [0, 0, 1]])
+
+
+def camera_views(R, t, count=120, seed=7):
+    """Pixels of one 3D scene seen from the reference camera and a moved camera."""
+    rng = np.random.default_rng(seed)
+    xyz = rng.uniform([-2, -1.5, 3], [2, 1.5, 6], (count, 3))
+    ids = np.arange(count, dtype=np.int64)
+    before = project_points(xyz, K).astype(np.float32)
+    after = project_points(xyz @ R.T + t, K).astype(np.float32)
+    return {int(i): p for i, p in zip(ids, before)}, ids, after
+
+
+def test_pure_rotation_has_zero_compensated_shift():
+    R = cv2.Rodrigues(np.array([0.02, 0.05, -0.01]))[0]  # about 3 degrees
+    reference, ids, after = camera_views(R, np.zeros(3))
+    before = np.array(list(reference.values()))
+    np.testing.assert_allclose(rotation_compensated_shifts(before, after, R, K), 0, atol=1e-3)
+
+
+def test_turning_on_the_spot_is_not_parallax_once_rotation_is_removed():
+    R = cv2.Rodrigues(np.array([0.0, 0.06, 0.0]))[0]  # 3.4 degree yaw: ~27 px of shift
+    reference, ids, after = camera_views(R, np.zeros(3))
+    assert keyframe_reason(reference, ids, after, 5) == "parallax"  # fooled
+    assert keyframe_reason(reference, ids, after, 5, rotation=R, K=K) is None
+
+
+def test_sideways_motion_while_turning_is_still_parallax():
+    R = cv2.Rodrigues(np.array([0.0, 0.06, 0.0]))[0]
+    reference, ids, after = camera_views(R, np.array([-0.2, 0, 0]))  # 20 cm sideways
+    assert keyframe_reason(reference, ids, after, 5, rotation=R, K=K) == "parallax"
+    _, _, small = camera_views(R, np.array([-0.03, 0, 0]))  # 3 cm: not enough
+    assert keyframe_reason(reference, ids, small, 5, rotation=R, K=K) is None
+
+
+def test_rotation_and_k_must_be_given_together():
+    reference, ids, points = scene()
+    with pytest.raises(ValueError, match="both"):
+        keyframe_reason(reference, ids, points, 5, rotation=np.eye(3))
