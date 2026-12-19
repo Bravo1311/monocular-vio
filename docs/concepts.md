@@ -1,0 +1,298 @@
+# Concept notes
+
+Explanations of points that came up while building this project and are easy
+to forget or get wrong. Each section is self-contained. New sections are added
+as the lessons progress.
+
+---
+
+## 1. Frame notation: what `p_WB`, `R_WB`, `T_BS` mean
+
+Two letters after a symbol name a pair of coordinate frames:
+
+- `p_WB`: position of **B** (body/IMU) expressed in **W** (world).
+- `R_WB`: rotation that rewrites a body-frame vector in world axes:
+  `v_W = R_WB · v_B`.
+- `T_BS`: rigid transform (4×4) of the camera (S = sensor) in the body frame.
+  Its right column is the camera position on the body, `p_BC`.
+
+Letters chain like dominoes. The inner letters must match and cancel:
+
+```
+R_WB · R_BC = R_WC          p_WB + R_WB · p_BC = p_WC
+```
+
+If the letters don't chain, frames have been mixed up. Vectors can only be
+added when they're expressed in the same frame (the same first letter).
+
+Frames used so far:
+
+| Letter | Frame |
+|---|---|
+| W | world (EuRoC: motion-capture frame; VO: the first bootstrap camera) |
+| B | body = IMU |
+| C / S | camera (EuRoC calls it "sensor") |
+
+---
+
+## 2. The same point, described from different viewpoints (`X_w`, `X_kf`, `X_cur`)
+
+`X_w`, `X_kf` and `X_cur` are **one physical point**. The suffix says
+**who describes it**:
+
+- `X_w`: in world coordinates.
+- `X_kf`: in the keyframe camera's coordinates (x right, y down, z forward).
+- `X_cur`: in the current camera's coordinates.
+
+Example: keyframe camera at world (2, 0, 0) heading 10°, current camera at
+the same spot heading 13°:
+
+```
+X_w   = ( 3.00, 0.50, 5.00)
+X_kf  = ( 0.12, 0.50, 5.10)    almost straight ahead of the keyframe camera
+X_cur = (−0.15, 0.50, 5.10)    after 3° more turn, slightly to the left
+```
+
+The point never moves. Only the describers differ (like "3 blocks east of the
+town square" versus "1 block to my right").
+
+---
+
+## 3. Pose conventions: world→camera vs camera→world
+
+### What `Pose` in `vo.py` stores (world → camera, the OpenCV convention)
+
+```
+X_cam = R · X_world + t
+```
+
+**`t` is not the camera position.** With camera position `C`:
+
+```
+X_cam = R · (X_world − C)        (subtract position, then rotate into camera axes)
+      = R · X_world − R·C   →   t = −R·C
+C = −Rᵀ · t                      (this is Pose.center)
+```
+
+Example: camera at C = (2, 0, 0) with a 10° heading has `t = (−1.97, 0, −0.35)`.
+Trajectories and evaluation always use `pose.center`, never `pose.t`.
+
+OpenCV (`solvePnP`, `recoverPose`, `projectPoints`) uses this convention.
+
+### The other convention (camera → world)
+
+```
+X_world = R' · X_cam + t'        R' = Rᵀ,   t' = C (the camera position)
+```
+
+Here `t'` **is** the camera position. **GTSAM `Pose3`**, ROS `tf` and most
+robotics code use this. In frame notation: VO `Pose` = `(R_CW, t_CW)`, GTSAM
+wants `(R_WC, p_WC)`. **Poses passed from the VO to GTSAM must be inverted.**
+Mixing the two conventions is one of the most common SLAM bugs: the code runs
+and the trajectory is nonsense.
+
+---
+
+## 4. `Pose.relative_to`: from the keyframe camera to the current camera
+
+```python
+def relative_to(self, reference):
+    rotation = self.R @ reference.R.T
+    return Pose(rotation, self.t - rotation @ reference.t)
+```
+
+`current.relative_to(keyframe)` maps keyframe-camera coordinates to
+current-camera coordinates by going through the world:
+
+```
+hop 1 (undo keyframe pose):   X_w   = R_kfᵀ · (X_kf − t_kf)
+hop 2 (apply current pose):   X_cur = R_cur · X_w + t_cur
+combined:                     X_cur = (R_cur R_kfᵀ) · X_kf + (t_cur − R_cur R_kfᵀ t_kf)
+```
+
+The rotation `R_cur · R_kfᵀ` is the turn **between** the two cameras. The
+world headings cancel. In the example from section 2, headings of 10° and 13°
+give `rel.R` = a 3° turn, and `rel.t = 0` because the camera didn't move.
+
+---
+
+## 5. Quaternions
+
+- `q = (w, x, y, z) = (cos θ/2, sin θ/2 · axis)`: a turn by θ about a unit axis.
+- **`q` and `−q` are the same rotation** (half-angle). This matters when
+  comparing or averaging quaternions.
+- Matrix form (Hamilton):
+  `R = (w² − |v|²) I + 2 v vᵀ + 2w [v]×`, with `v = (x, y, z)`.
+- Two traps:
+  1. **Element order:** EuRoC, GTSAM and Eigen print `(w, x, y, z)`; ROS
+     messages and SciPy use `(x, y, z, w)`.
+  2. **Hamilton vs JPL:** JPL gives the inverse rotation for the same four
+     numbers. EuRoC, ROS, GTSAM and Eigen use Hamilton.
+- EuRoC ground truth stores quaternions with 6 decimals, so their norms are
+  off by up to 7e-5. The reader renormalizes errors below 1e-3 and rejects
+  anything larger.
+
+---
+
+## 6. Timestamps
+
+- EuRoC timestamps are nanoseconds since 1970 (~1.4 × 10¹⁸). **float64 can
+  only represent every 256th nanosecond** at that size, so they are read and
+  kept as int64.
+- When interpolating, subtract in int64 first and convert to float after:
+  `(q − t0).astype(float) / (t1 − t0).astype(float)`.
+- MH_01 has 2,910 camera timestamps that exactly match a ground-truth sample.
+  The other 728 are **exactly 256 ns off**: the dataset's own pipeline
+  float-rounded the ground-truth timestamps. Exact-match lookups would silently
+  drop 20% of the frames, so interpolation is used.
+- Interpolation never extrapolates (22 camera frames at each end of MH_01 have
+  no ground truth) and never bridges ground-truth gaps over 20 ms.
+
+---
+
+## 7. Ground truth tracks the body, not the camera
+
+EuRoC ground truth is the IMU pose (`p_WB`, `q_WB`). The camera is mounted
+6.89 cm away (`T_BS`). The offset rotates with the drone:
+
+```
+p_WC = p_WB + R_WB · p_BC
+```
+
+Sanity checks on MH_01: the camera-to-body distance stays at 0.068903 m in
+every sample, and the camera's optical axis points about 19° below horizontal.
+
+---
+
+## 8. Monocular scale, alignment and ATE
+
+- A single camera can't measure absolute size. The VO's world is the first
+  bootstrap camera (origin and axes), and **the first baseline = 1 unit**.
+- To compare with ground truth, the trajectory is **slid, turned and resized**
+  onto the truth with the closed-form Umeyama alignment (SVD of the
+  cross-covariance; flip the last axis if it would give a reflection; the scale
+  is the ratio of spreads). The error that remains is the **ATE**.
+- **Each segment is aligned separately**, because each restart has its own
+  origin and scale.
+- Collinear trajectories can't be aligned (the rotation about the line is
+  undetermined). Planar ones are fine.
+- Baseline on MH_01 (lesson 5): ATE 0.235 m. The main error is **scale
+  drift**: the local scale varies between 0.69 and 0.88 m per unit within one
+  segment. Cause: each new landmark is triangulated from current pose
+  estimates, and earlier estimates are never corrected.
+
+---
+
+## 9. Initialization (bootstrap) and segments
+
+- Initialization happens at the start and **after every loss**. A loss clears
+  the map, anchors and keyframes, and increments `segment` (at the moment of
+  loss). The lost frame becomes the new reference.
+- **Every initialization is a new world: new origin, new scale, with no link to
+  the previous segment.**
+- The bootstrap pair is the **reference frame** (an earlier frame held while
+  waiting) plus the **current frame** where initialization succeeds:
+  - fewer than 25 shared tracks: replace the reference with the current frame;
+  - median shift under 10 px, or the geometry fails: keep waiting;
+  - success: both frames become keyframes. The reference has the identity pose
+    (the world origin) and the current frame has `(R, t)` with `|t| = 1` (the
+    unit of length).
+- **Essential matrix: only during bootstrap.** Every attempt runs
+  E (RANSAC) → recoverPose → triangulation + quality checks, using only the
+  two frames.
+- **Triangulation: all the time.** During tracking, poses come from PnP, and
+  new points are triangulated between anchor frames and the current frame with
+  those known poses. New points therefore inherit the bootstrap scale and its
+  errors.
+- SOTA alternatives to restarting: ORB-SLAM relocalization (bag-of-words +
+  PnP into the old map); the ORB-SLAM3 Atlas (new map, merged later); VIO
+  keeps going through visual failures thanks to the IMU.
+
+---
+
+## 10. Keyframes
+
+### There's one stream, and keyframes are a saved subset
+
+Every frame (20 Hz on EuRoC) goes through `vo.update()`. A keyframe is a frame
+we decided to keep. `self.keyframes` holds them in order, each with its own
+`index`, `timestamp_ns`, `pose` and `observations`.
+
+### `latest` is always a previous frame
+
+`_maybe_add_keyframe()` does this, in order:
+
+1. `latest = self.keyframes[-1]`: read the last saved keyframe (from the past).
+2. Compare the current frame with it.
+3. Only then, possibly append the current frame.
+
+So `latest` is never the current frame. Real MH_01 timeline:
+
+```
+1161 bootstrap → [ref, 1161]
+1162 vs 1161: 1 frame apart, too soon
+1163…1174 vs 1161: shift growing, < 15 px
+1175 vs 1161: ≥ 15 px → saved → [ref, 1161, 1175]
+1176…1189 vs 1175
+1190 vs 1175: ≥ 15 px → saved
+```
+
+Each frame is compared with the same fixed `latest` until a new keyframe is
+saved, so the shift builds up over several frames.
+
+### The rules
+
+- At least 2 frames since the last keyframe.
+- **overlap:** fewer than 50% of the keyframe's features are still tracked.
+  Checked first, because it's the urgent case.
+- **parallax:** the median **rotation-compensated** shift of the shared
+  features is at least 15 px. 15 px ≈ focal length (458) × 2°, which matches
+  the triangulation rule `min_parallax_deg = 2`. The median ignores a
+  minority of bad tracks.
+- Keyframes store **all** tracked features (future landmarks need this view
+  too), except observations rejected by PnP in that frame.
+
+### Rotation compensation
+
+Turning shifts pixels but gives no depth. For each shared feature:
+
+```
+ray       = K⁻¹ · [u, v, 1]          pixel → direction (keyframe camera)
+rotated   = R_rel · ray              R_rel = current.relative_to(keyframe).R
+predicted = K · rotated, ÷ z         where pure rotation would put it
+parallax  = |actual − predicted|     what's left is due to translation
+```
+
+No depth is needed: pure rotation moves every point as if it were infinitely
+far away. Example (same point as section 2):
+
+| Case | Plain shift | Predicted (rotation only) | Compensated shift |
+|---|---|---|---|
+| A: turn 3° only | 24.0 px | equals the actual pixel | 0.0 px: no keyframe |
+| B: turn 3° + 20 cm sideways | 41.8 px | (362.5, 284.9) | 17.8 px: keyframe |
+
+On MH_01, rotation causes more image motion than translation (median 3.2 px
+versus 2.5 px per frame). Without compensation: keyframes every 2 frames, 7 cm
+apart. With it: every 6 frames, 18 cm apart, half as many keyframes.
+
+SOTA: VINS-Mono gets `R_rel` from the gyroscope; DSO from its pose estimate
+(as we do); ORB-SLAM doesn't compensate and culls redundant keyframes instead.
+
+---
+
+## 11. Workflow: run once, analyze many times
+
+```bash
+# Slow (minutes): run the VO, record one CSV row per frame
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/live_vo.py \
+    --sequence /mnt/ubuntu-data/datasets/euroc/MH_01_easy --headless --trajectory ~/run.csv
+
+# Fast (seconds): analyze the recording against ground truth
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/evaluate_trajectory.py \
+    /mnt/ubuntu-data/datasets/euroc/MH_01_easy ~/run.csv        # ATE (x, y, z columns)
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/keyframe_stats.py \
+    /mnt/ubuntu-data/datasets/euroc/MH_01_easy ~/run.csv        # keyframes (keyframe column)
+```
+
+`env -u PYTHONPATH -u PYTHONHOME` keeps a sourced ROS environment out of the
+venv's Python.
