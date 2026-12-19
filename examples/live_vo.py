@@ -142,7 +142,7 @@ def main(phone_stream: bool = False):
             args.trajectory.parent.mkdir(parents=True, exist_ok=True)
             stream = args.trajectory.open("w", newline="")
             writer = csv.writer(stream)
-            writer.writerow(["segment", "frame", "timestamp_ns", "status", "x", "y", "z"])
+            writer.writerow(["segment", "frame", "timestamp_ns", "status", "x", "y", "z", "keyframe"])
         segment = 0
         vo_segment = 0
         if not args.headless:
@@ -159,7 +159,7 @@ def main(phone_stream: bool = False):
                 ids, points = tracker.initialize(image)
             else:
                 ids, points = tracker.update(image)
-            result = vo.update(ids, points)
+            result = vo.update(ids, points, timestamp)
             processed += 1
             if vo.segment != vo_segment:
                 # The VO lost tracking and restarts in a new world frame and scale.
@@ -177,7 +177,7 @@ def main(phone_stream: bool = False):
                 previous_status = result.status
             if stream is not None:
                 center = result.pose.center.tolist() if result.pose is not None else [""] * 3
-                writer.writerow([segment, index, timestamp, result.status, *center])
+                writer.writerow([segment, index, timestamp, result.status, *center, result.keyframe or ""])
 
             if not args.headless:
                 overlay = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
@@ -186,7 +186,7 @@ def main(phone_stream: bool = False):
                     cv2.circle(overlay, tuple(np.rint(point).astype(int)), 3, color, 1, cv2.LINE_AA)
                 cv2.rectangle(overlay, (0, 0), (overlay.shape[1], 70), (0, 0, 0), -1)
                 lines = [calibration_label,
-                         f"{result.status.upper()} | map {result.landmarks} | inliers {result.inliers}",
+                         f"{result.status.upper()} | map {result.landmarks} | inliers {result.inliers} | keyframes {len(vo.keyframes)}",
                          "Move sideways to initialize | R: reset | Q / Esc: exit"]
                 for i, line in enumerate(lines):
                     cv2.putText(overlay, line, (8, 18 + i * 22),
