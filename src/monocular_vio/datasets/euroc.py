@@ -192,3 +192,107 @@ def read_cam0_distortion(sequence_dir: str | Path) -> RadTanDistortion:
         return RadTanDistortion(k1=k1, k2=k2, p1=p1, p2=p2)
     except ValueError as error:
         raise ValueError(f"{yaml_path}: {error}") from error
+
+
+@dataclass(frozen=True)
+class GroundTruth:
+    """Body (IMU) poses in the motion-capture world frame, one row per sample.
+
+    timestamps_ns: int64 (N,), strictly increasing, in the same clock as cam0.
+    p_WB: float64 (N, 3), body origin expressed in the world frame [m].
+    q_WB: float64 (N, 4), unit quaternions (w, x, y, z) rotating body-frame
+        vectors into the world frame: v_W = R(q_WB) @ v_B.
+    """
+
+    timestamps_ns: np.ndarray
+    p_WB: np.ndarray
+    q_WB: np.ndarray
+
+
+def read_groundtruth(sequence_dir: str | Path) -> GroundTruth:
+    """Read state_groundtruth_estimate0/data.csv from an EuRoC sequence.
+
+    Each data row has 17 columns: timestamp, position (3), quaternion
+    (w, x, y, z), velocity (3), gyroscope bias (3), accelerometer bias (3).
+    Only timestamp, position and orientation are returned here.
+
+    The file stores quaternions rounded to six decimals, so their norms
+    are not exactly one. Norms within 1e-3 of one are renormalized; larger
+    deviations indicate a corrupted row and are rejected.
+
+    Raises:
+        FileNotFoundError: If the CSV is missing.
+        ValueError: If a row is malformed, the file has no data rows,
+            timestamps are not strictly increasing, or a quaternion is
+            not close to unit length.
+    """
+    sequence_dir = Path(sequence_dir).expanduser().resolve()
+    csv_path = sequence_dir / "mav0" / "state_groundtruth_estimate0" / "data.csv"
+    timestamps: list[int] = []
+    poses: list[list[float]] = []
+
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream)
+        for row in reader:
+            if not row or (len(row) == 1 and not row[0].strip()):
+                continue
+            if row[0].lstrip().startswith("#"):
+                continue
+
+            location = f"{csv_path}:{reader.line_num}"
+            if len(row) != 17:
+                raise ValueError(f"{location}: expected 17 columns, got {len(row)}")
+            try:
+                timestamp = int(row[0].strip())
+                values = [float(field) for field in row[1:8]]
+            except ValueError as error:
+                raise ValueError(f"{location}: {error}") from error
+            if not np.isfinite(values).all():
+                raise ValueError(f"{location}: pose values must be finite")
+            if timestamps and timestamp <= timestamps[-1]:
+                raise ValueError(f"{location}: timestamps must be strictly increasing")
+            if abs(np.linalg.norm(values[3:]) - 1.0) > 1e-3:
+                raise ValueError(f"{location}: quaternion is not unit length")
+            timestamps.append(timestamp)
+            poses.append(values)
+
+    if not timestamps:
+        raise ValueError(f"No ground-truth rows found in {csv_path}")
+    poses_array = np.array(poses, dtype=np.float64)
+    q_WB = poses_array[:, 3:]
+    return GroundTruth(
+        timestamps_ns=np.array(timestamps, dtype=np.int64),
+        p_WB=poses_array[:, :3],
+        q_WB=q_WB / np.linalg.norm(q_WB, axis=1, keepdims=True),
+    )
+
+
+def read_cam0_extrinsics(sequence_dir: str | Path) -> np.ndarray:
+    """Return T_BS from cam0/sensor.yaml: the camera pose in the body frame.
+
+    The 4x4 float64 matrix maps camera-frame points into the body frame:
+    [X_B; 1] = T_BS @ [X_S; 1]. Its last column holds the camera optical
+    center expressed in body coordinates.
+
+    Raises:
+        FileNotFoundError: If sensor.yaml is missing.
+        ValueError: If T_BS is missing, is not 4x4, has a last row other than
+            [0, 0, 0, 1], or its rotation block is not a proper rotation.
+    """
+    yaml_path, data = _read_cam0_camera_yaml(sequence_dir)
+    block = data.get("T_BS")
+    if not isinstance(block, dict) or block.get("rows") != 4 or block.get("cols") != 4:
+        raise ValueError(f"{yaml_path}: T_BS must be a 4x4 matrix block")
+    values = block.get("data")
+    if not isinstance(values, list) or len(values) != 16:
+        raise ValueError(f"{yaml_path}: T_BS data must contain exactly 16 values")
+    try:
+        T_BS = np.array(values, dtype=np.float64).reshape(4, 4)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{yaml_path}: T_BS data must be numeric") from error
+    if not np.isfinite(T_BS).all() or not np.array_equal(T_BS[3], [0, 0, 0, 1]):
+        raise ValueError(f"{yaml_path}: T_BS must be finite with last row [0, 0, 0, 1]")
+    R = T_BS[:3, :3]
+    if np.abs(R.T @ R - np.eye(3)).max() > 1e-6 or np.linalg.det(R) <= 0:
+        raise ValueError(f"{yaml_path}: T_BS rotation block is not a proper rotation")
+    return T_BS
