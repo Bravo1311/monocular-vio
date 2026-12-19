@@ -388,3 +388,80 @@ env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/displacement_test.py \
 It applies the same mask to both arrays before subtracting them, producing
 294 displacement vectors for the saved baseline. The data path is supplied
 at runtime rather than hardcoded into the example.
+
+
+## Live monocular visual odometry (v0.1)
+
+The visual frontend now feeds the incremental estimator in `vo.py`.
+The first accepted image pair initializes the world frame and unit baseline
+using essential matrix recovery and triangulation with depth, parallax, and
+reprojection checks. Subsequently PnP RANSAC and pose-only LM refinement
+estimate the world-to-camera pose from active 3D landmarks. Unmapped tracks
+are anchored at successfully estimated poses, then triangulated when they
+have enough parallax. Those landmarks inherit the initial monocular scale.
+The plotted camera center in this world frame is -R.T @ t.
+
+Run the webcam demo from the repository root:
+
+```bash
+python examples/live_vo.py --camera 0
+```
+
+Move the camera sideways slowly while viewing a static textured scene to
+initialize. Keep overlapping features visible. The viewer shows green mapped
+features, orange unmapped tracks, and X-Z and X-Y views of the trajectory.
+Press R to reset initialization (a new coordinate frame and scale) or Q/Esc
+to exit. The estimator reports lost tracking when pose estimation fails.
+
+The default webcam camera matrix is approximate (fx = fy = max(width, height),
+principal point at the image center, zero distortion). For calibrated operation,
+pass `--calibration /path/to/camera.yaml`. The YAML must contain the actual
+capture `resolution: [width, height]`, `intrinsics: [fx, fy, cx, cy]`, and
+`distortion_coefficients: [k1, k2, p1, p2]`. The example accepts pinhole and
+radial-tangential models. It undistorts the images with the supplied calibration.
+
+For a reproducible calibrated EuRoC run:
+
+```bash
+python examples/live_vo.py \
+  --sequence /mnt/ubuntu-data/datasets/euroc/MH_01_easy \
+  --max-corners 300 --frames 300 --headless \
+  --trajectory /mnt/ubuntu-data/datasets/euroc/inspection/vo_300/trajectory.csv
+```
+
+Remove --headless for the viewer. The optional CSV records the world-frame
+camera center of each successfully estimated pose, and a status for frames
+without a pose. Segment IDs distinguish manually reset trajectories.
+
+Validation: 144 tests pass, including known synthetic PnP motion with outliers
+and a sequence in which the estimator continues after all initial landmarks
+are dropped. The first 300 EuRoC images produce 297 estimates following three
+initialization frames. Ground truth is not used. Trajectory accuracy has not
+yet been benchmarked. Scale is arbitrary and can drift; the current estimator
+has a small active map and no bundle adjustment, loop closure, or IMU fusion.
+
+
+### Phone camera over Wi-Fi
+
+Connect the phone and computer to the same Wi-Fi network. Start a phone IP
+camera app that exposes a direct HTTP/MJPEG or RTSP video URL, then run:
+
+```bash
+python examples/phone_vo.py "http://PHONE_IP:PORT/video"
+```
+
+Replace the example address with the actual stream URL displayed by the app.
+A browser dashboard or HLS/WebRTC page may require a different direct video
+endpoint. RTSP URLs can also be supplied directly. Start with a moderate
+resolution (such as 640x480 or 720p) and move the phone gently.
+
+The phone script shares the same estimator, trajectory viewer and keyboard
+controls as the webcam demo. Pass `--calibration /path/to/phone_camera.yaml`
+for intrinsics matching the streamed resolution and lens. Without one, the
+viewer explicitly labels its assumed pinhole calibration as approximate.
+Connection and frame-read timeouts are five seconds. If the stream disconnects,
+restart the example.
+
+A local MJPEG stream of calibrated EuRoC images was used to verify this
+entry point: 30 frames decoded, with 27 estimated poses after initialization.
+Actual phone-stream behavior depends on the selected app and network.
