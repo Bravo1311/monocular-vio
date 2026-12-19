@@ -114,3 +114,71 @@ def test_lost_without_features_keeps_initializing():
     assert update(np.arange(100), 1.0).status == "initializing"
     assert update(np.arange(100), 1.8).status == "tracking"
     assert vo.segment == 1
+
+
+def _synthetic_vo_with_time(seed, count=150, **kwargs):
+    rng = np.random.default_rng(seed)
+    xyz = rng.uniform([-2, -1.5, 4], [2, 1.5, 8], (count, 3))
+    K = np.array([[450., 0, 320], [0, 450., 240], [0, 0, 1]])
+    vo = MonocularVO(K, **kwargs)
+    calls = iter(range(10_000))
+
+    def update(indices, camera_x, shifted=()):
+        ids = np.asarray(indices, dtype=np.int64)
+        points = project_points(xyz[ids] - [camera_x, 0, 0], K).astype(np.float32)
+        for track_id in shifted:
+            points[ids == track_id] += 20
+        return vo.update(ids, points, timestamp_ns=next(calls) * 50_000_000)
+
+    return vo, update
+
+
+def test_bootstrap_views_become_the_first_two_keyframes():
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)
+    result = update(np.arange(100), 0.8)
+    assert result.keyframe == "bootstrap"
+    assert [kf.index for kf in vo.keyframes] == [0, 1]
+    assert [kf.timestamp_ns for kf in vo.keyframes] == [0, 50_000_000]
+    np.testing.assert_allclose(vo.keyframes[0].pose.center, [0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(vo.keyframes[1].pose.center, [1, 0, 0], atol=0.01)
+    assert set(vo.keyframes[0].observations) == set(range(100))
+
+
+def test_hovering_adds_no_keyframes_and_slow_motion_adds_one_later():
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)
+    update(np.arange(100), 0.8)
+    for _ in range(20):
+        assert update(np.arange(100), 0.8).keyframe is None
+    assert len(vo.keyframes) == 2
+
+    reasons = [update(np.arange(100), 0.8 + 0.04 * step).keyframe for step in range(1, 15)]
+    first = next(i for i, reason in enumerate(reasons) if reason is not None)
+    assert reasons[first] == "parallax"
+    assert first >= 2  # a few small steps are not enough on their own
+    # Frames 0-1 bootstrap and 2-21 hover, so step 1 is frame 22.
+    assert vo.keyframes[2].index == 22 + first
+    assert set(reasons) <= {None, "parallax"}  # never "overlap": all tracks survive
+
+
+def test_keyframe_omits_observations_rejected_by_pnp():
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)
+    update(np.arange(100), 0.8)
+    victim = min(vo.landmarks)
+    update(np.arange(100), 0.8)  # not right after the bootstrap keyframe
+    result = update(np.arange(100), 1.4, shifted=[victim])
+    assert result.keyframe == "parallax"
+    assert victim not in vo.keyframes[-1].observations
+    assert victim in vo.landmarks  # one strike only; still in the map
+
+
+def test_losing_tracking_clears_the_keyframes_of_that_segment():
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)
+    update(np.arange(100), 0.8)
+    assert update(np.arange(100, 150), 1.0).status == "lost"
+    assert vo.keyframes == []
+    assert update(np.arange(100, 150), 1.8).keyframe == "bootstrap"
+    assert [kf.index for kf in vo.keyframes] == [2, 3]

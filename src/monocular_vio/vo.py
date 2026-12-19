@@ -15,6 +15,7 @@ from monocular_vio.geometry import (
     triangulation_parallax_deg,
     two_view_reprojection_errors,
 )
+from monocular_vio.keyframes import Keyframe, keyframe_reason
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class VOResult:
     pose: Pose | None
     inliers: int
     landmarks: int
+    keyframe: str | None = None  # why this frame became a keyframe, if it did
 
 
 @dataclass
@@ -92,10 +94,16 @@ class MonocularVO:
     single noisy frame does not erase it. When tracking is lost, the map is
     cleared and bootstrapping restarts from the lost frame. Each restart
     begins a new world frame and scale, and increments ``segment``.
+
+    Selected frames are kept in ``keyframes`` for later optimization: both
+    bootstrap views, then frames chosen by ``keyframe_reason``. The list
+    belongs to the current segment and is cleared when tracking is lost.
     """
 
     def __init__(self, K: np.ndarray, *, min_initial_landmarks: int = 25,
-                 min_pnp_inliers: int = 12, max_strikes: int = 3) -> None:
+                 min_pnp_inliers: int = 12, max_strikes: int = 3,
+                 keyframe_parallax_px: float = 15.0,
+                 keyframe_tracked_ratio: float = 0.5) -> None:
         self.K = np.asarray(K, dtype=np.float64).copy()
         if self.K.shape != (3, 3) or not np.isfinite(self.K).all():
             raise ValueError("Expected a finite 3x3 camera matrix")
@@ -112,6 +120,17 @@ class MonocularVO:
         self._anchors: list[_Anchor] = []
         self._strikes: dict[int, int] = {}
         self.segment = 0
+        self.keyframe_parallax_px = keyframe_parallax_px
+        self.keyframe_tracked_ratio = keyframe_tracked_ratio
+        self.keyframes: list[Keyframe] = []
+        self._frame_index = -1
+        self._timestamp_ns: int | None = None
+        self._reference_frame: tuple[int, int | None] | None = None
+
+    def _set_reference(self, ids, points):
+        """Remember this frame as the first view of the next bootstrap attempt."""
+        self._reference = (ids.copy(), points.copy())
+        self._reference_frame = (self._frame_index, self._timestamp_ns)
 
     def _lose(self, ids, points) -> VOResult:
         """Clear the map and restart bootstrapping from this frame."""
@@ -119,13 +138,14 @@ class MonocularVO:
         self.landmarks = {}
         self._anchors = []
         self._strikes = {}
-        self._reference = (ids.copy(), points.copy())
+        self.keyframes = []
+        self._set_reference(ids, points)
         self.segment += 1
         return self._result("lost")
 
-    def _result(self, status: str, inliers: int = 0) -> VOResult:
+    def _result(self, status: str, inliers: int = 0, keyframe: str | None = None) -> VOResult:
         return VOResult(status, self.pose if status == "tracking" else None,
-                        inliers, len(self.landmarks))
+                        inliers, len(self.landmarks), keyframe)
 
     def _triangulate(self, ids, p0, p1, relative, reference):
         xyz, depth = triangulate_two_view(p0, p1, self.K, relative.R, relative.t)
@@ -138,11 +158,11 @@ class MonocularVO:
 
     def _initialize(self, ids, points):
         if self._reference is None:
-            self._reference = (ids.copy(), points.copy())
+            self._set_reference(ids, points)
             return self._result("initializing")
         common, p0, p1 = match_observations(*self._reference, ids, points)
         if len(common) < self.min_initial_landmarks:
-            self._reference = (ids.copy(), points.copy())
+            self._set_reference(ids, points)
             return self._result("initializing")
         if np.median(np.linalg.norm(p1 - p0, axis=1)) < 10:
             return self._result("initializing")
@@ -158,9 +178,16 @@ class MonocularVO:
             return self._result("initializing")
         self.pose = relative
         self.landmarks = landmarks
+        # Both bootstrap views become keyframes: they define the world frame
+        # and scale, and every initial landmark is observed in both.
+        reference_ids, reference_points = self._reference
+        self.keyframes = [
+            Keyframe(*self._reference_frame, origin, _as_observations(reference_ids, reference_points)),
+            Keyframe(self._frame_index, self._timestamp_ns, relative, _as_observations(ids, points)),
+        ]
         self._reference = None
         self._remember_unmapped(ids, points)
-        return self._result("tracking", len(landmarks))
+        return self._result("tracking", len(landmarks), keyframe="bootstrap")
 
     def _remember_unmapped(self, ids, points):
         anchored = {i for anchor in self._anchors for i in anchor.observations}
@@ -188,13 +215,19 @@ class MonocularVO:
                                    if i not in self.landmarks}
         self._anchors = [a for a in self._anchors if a.observations]
 
-    def update(self, ids: np.ndarray, points: np.ndarray) -> VOResult:
-        """Consume one frame of tracked observations and return its pose/status."""
+    def update(self, ids: np.ndarray, points: np.ndarray,
+               timestamp_ns: int | None = None) -> VOResult:
+        """Consume one frame of tracked observations and return its pose/status.
+
+        timestamp_ns is stored in keyframes; it is optional for live sources.
+        """
         if ids.ndim != 1 or ids.dtype != np.int64 or points.shape != (len(ids), 2):
             raise ValueError("Expected aligned track IDs and pixel points")
         if len(np.unique(ids)) != len(ids) or not np.isfinite(points).all():
             raise ValueError("Expected unique IDs and finite coordinates")
         points = np.asarray(points, dtype=np.float32)
+        self._frame_index += 1
+        self._timestamp_ns = timestamp_ns
         if self.pose is None:
             return self._initialize(ids, points)
 
@@ -218,6 +251,7 @@ class MonocularVO:
         # immediate retriangulation of a match that just failed the pose
         # check. A landmark that is not yet deleted stays out of the anchors
         # because it is still in the map.
+        rejected = {i for i, accepted in zip(common, keep) if not accepted}
         for i, accepted in zip(common, keep):
             if accepted:
                 self._strikes.pop(i, None)
@@ -232,4 +266,31 @@ class MonocularVO:
             np.array(list(observations), dtype=np.int64),
             np.array(list(observations.values()), dtype=np.float32),
         )
-        return self._result("tracking", int(keep.sum()))
+        reason = self._maybe_add_keyframe(observations, rejected)
+        return self._result("tracking", int(keep.sum()), keyframe=reason)
+
+    def _maybe_add_keyframe(self, observations, rejected):
+        """Store the current frame as a keyframe if keyframe_reason agrees.
+
+        Observations of landmarks that failed this frame's PnP check are left
+        out: in this frame they are outliers and must not reach the optimizer.
+        """
+        kept = {i: p for i, p in observations.items() if i not in rejected}
+        ids = np.fromiter(kept, dtype=np.int64, count=len(kept))
+        points = np.array(list(kept.values()), dtype=np.float32).reshape(-1, 2)
+        latest = self.keyframes[-1]
+        reason = keyframe_reason(
+            latest.observations, ids, points, self._frame_index - latest.index,
+            min_parallax_px=self.keyframe_parallax_px,
+            min_tracked_ratio=self.keyframe_tracked_ratio,
+        )
+        if reason is not None:
+            self.keyframes.append(Keyframe(
+                self._frame_index, self._timestamp_ns, self.pose, _as_observations(ids, points)
+            ))
+        return reason
+
+
+def _as_observations(ids: np.ndarray, points: np.ndarray) -> dict[int, np.ndarray]:
+    """Copy aligned arrays into a track ID -> pixel dictionary."""
+    return {int(i): p.copy() for i, p in zip(ids, points, strict=True)}
