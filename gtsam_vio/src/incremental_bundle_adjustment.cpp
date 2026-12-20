@@ -18,9 +18,13 @@ namespace gtsam_vio
 
     /// ISAM2 settings: relinearize any variable whose last update exceeded the
     /// threshold, checking at every update (cheap enough at keyframe rate).
+    /// findUnusedFactorSlots: reuse the slots of factors removed by
+    /// marginalization (IncrementalFixedLagSmoother's own default; thesis
+    /// makeIsam2Params does the same).
     gtsam::ISAM2Params makeIsam2Params()
     {
       gtsam::ISAM2Params params;
+      params.findUnusedFactorSlots = true;
       params.relinearizeThreshold = VioConstants::kRelinearizeThreshold;
       params.relinearizeSkip = VioConstants::kRelinearizeSkip;
       return params;
@@ -30,8 +34,8 @@ namespace gtsam_vio
 
   using ProjectionFactor = gtsam::GenericProjectionFactor<gtsam::Pose3, gtsam::Point3, gtsam::Cal3_S2>;
 
-  IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K)
-      : isam_(makeIsam2Params()),
+  IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K, double lag_s)
+      : smoother_(lag_s, makeIsam2Params()),
         K_(std::move(K)),
         pixel_noise_(gtsam::noiseModel::Isotropic::Sigma(2, VioConstants::kPixelSigma)),
         anchor_noise_(gtsam::noiseModel::Isotropic::Sigma(6, VioConstants::kAnchorPriorSigma)),
@@ -40,7 +44,7 @@ namespace gtsam_vio
   }
 
   void IncrementalBundleAdjustment::initialize(
-      const gtsam::Pose3 &T_wc0, const gtsam::Pose3 &T_wc1,
+      double t0, const gtsam::Pose3 &T_wc0, double t1, const gtsam::Pose3 &T_wc1,
       const std::map<std::size_t, gtsam::Point3> &landmark_guesses,
       const std::vector<Observation> &observations)
   {
@@ -50,10 +54,13 @@ namespace gtsam_vio
     }
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
+    gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps;
 
     // 1. The bootstrap pair: values + stiff priors (fix position, orientation, scale)
     new_values.insert(X(0), T_wc0);
     new_values.insert(X(1), T_wc1);
+    new_timestamps[X(0)] = t0;
+    new_timestamps[X(1)] = t1;
     // Gauge: exactly 7 DOF.
     // X(0) fully (6 DOF): defines the origin and the axes.
     new_factors.addPrior(X(0), T_wc0, anchor_noise_);
@@ -67,6 +74,7 @@ namespace gtsam_vio
     for (const auto &[j, position] : landmark_guesses)
     {
       new_values.insert(L(j), position);
+      new_timestamps[L(j)] = t1;
       landmarks_.insert(j);
     }
 
@@ -80,13 +88,13 @@ namespace gtsam_vio
       }
     }
 
-    // 4. Hand everything to ISAM2 in one update
-    isam_.update(new_factors, new_values);
+    // 4. Hand everything to the smoother in one update
+    update(new_factors, new_values, new_timestamps);
     initialized_ = true;
   }
 
   std::size_t IncrementalBundleAdjustment::addKeyframe(
-      std::size_t keyframe, const gtsam::Pose3 &pose_guess,
+      std::size_t keyframe, double t, const gtsam::Pose3 &pose_guess,
       const std::vector<Observation> &observations)
   {
     if (!initialized_)
@@ -95,6 +103,13 @@ namespace gtsam_vio
     }
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
+    gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps;
+
+    // YOUR IMPLEMENTATION (lesson 7.4)
+    // - X(keyframe) gets timestamp t;
+    // - every landmark this keyframe observes gets its timestamp REFRESHED to t
+    //   (a key that is already in the smoother may appear in new_timestamps:
+    //   that moves its timestamp forward without re-inserting the variable).
 
     // 1. Factors only for landmarks ISAM2 already knows
     std::size_t added = 0;
@@ -104,6 +119,7 @@ namespace gtsam_vio
       {
         new_factors.emplace_shared<ProjectionFactor>(
             obs.pixel, pixel_noise_, X(keyframe), L(obs.landmark), K_);
+        new_timestamps[L(obs.landmark)] = t;
         ++added;
       }
     }
@@ -117,7 +133,8 @@ namespace gtsam_vio
 
     // 3. Only the new pose is a new variable; its landmarks are already inside ISAM2
     new_values.insert(X(keyframe), pose_guess);
-    isam_.update(new_factors, new_values);
+    new_timestamps[X(keyframe)] = t;
+    update(new_factors, new_values, new_timestamps);
     return added;
   }
 
@@ -125,23 +142,51 @@ namespace gtsam_vio
   {
     for (std::size_t i = 0; i < iterations; ++i)
     {
-      isam_.update(); // no new data: one more linearization step
+      smoother_.update(); // no new data: one more linearization step
     }
+  }
+
+  void IncrementalBundleAdjustment::update(const gtsam::NonlinearFactorGraph & new_factors,
+                                           const gtsam::Values & new_values,
+                                           const gtsam::FixedLagSmoother::KeyTimestampMap & new_timestamps)
+  {
+    smoother_.update(new_factors, new_values, new_timestamps);
+    // Marginalized landmarks are gone: later observations of them must be skipped.
+    const gtsam::Values & in_window = smoother_.getLinearizationPoint();
+    for (auto it = landmarks_.begin(); it != landmarks_.end();)
+    {
+      it = in_window.exists(L(*it)) ? std::next(it) : landmarks_.erase(it);
+    }
+  }
+
+  bool IncrementalBundleAdjustment::hasPose(std::size_t keyframe) const
+  {
+    return smoother_.getLinearizationPoint().exists(X(keyframe));
+  }
+
+  std::size_t IncrementalBundleAdjustment::numPoses() const
+  {
+    std::size_t count = 0;
+    for (const gtsam::Key key : smoother_.getLinearizationPoint().keys())
+    {
+      count += gtsam::Symbol(key).chr() == 'x' ? 1 : 0;
+    }
+    return count;
   }
 
   gtsam::Pose3 IncrementalBundleAdjustment::pose(std::size_t keyframe) const
   {
-    return isam_.calculateEstimate<gtsam::Pose3>(X(keyframe));
+    return smoother_.calculateEstimate<gtsam::Pose3>(X(keyframe));
   }
 
   gtsam::Point3 IncrementalBundleAdjustment::landmark(std::size_t landmark) const
   {
-    return isam_.calculateEstimate<gtsam::Point3>(L(landmark));
+    return smoother_.calculateEstimate<gtsam::Point3>(L(landmark));
   }
 
   double IncrementalBundleAdjustment::error() const
   {
-    return isam_.getFactorsUnsafe().error(isam_.calculateEstimate());
+    return smoother_.getFactors().error(smoother_.calculateEstimate());
   }
 
 } // namespace gtsam_vio

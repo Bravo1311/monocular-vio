@@ -401,3 +401,44 @@ factor contributes it.
 With an IMU (lesson 9+) gravity makes roll and pitch observable and the
 accelerometer makes scale observable: VIO has only **4** gauge DOF
 (position + yaw), which is why VINS-Mono fixes only those.
+
+## 15. Fixed-lag smoothing with landmarks: timestamps mean "last touched"
+
+`gtsam::IncrementalFixedLagSmoother(lag, isam2_params)` is ISAM2 plus a rule:
+after each `update(factors, values, timestamps)`, every variable whose
+timestamp is older than `newest_timestamp − lag` is **marginalized** — removed,
+with its information kept as a prior (a `LinearContainerFactor`) on its
+neighbours. The graph stays bounded; the cost per keyframe stays flat.
+
+The timestamp is the smoother's only notion of "still needed", so set it to
+**when the variable was last involved**, not when it was created:
+
+| Variable | Timestamp | Why |
+|---|---|---|
+| pose X(k) | keyframe time | involved only in its own keyframe's factors |
+| landmark L(j) | time of its **latest observation**, refreshed every time | a point the camera still sees is still needed |
+
+Putting a key that already exists into `new_timestamps` just moves its
+timestamp forward; the variable is not re-inserted (that would need
+`new_values`, and would throw).
+
+In the thesis (GNSS/IMU), every variable belonged to one instant, so "creation
+time" and "last touched" were the same. Landmarks are the first variables that
+live across many keyframes. Measured (lesson 7.4, 30 keyframes at 5 Hz, 2 s
+window):
+
+```
+timestamps never set     nothing marginalized: the graph keeps growing (window test fails)
+landmarks at creation    all landmarks marginalized at t = 2.2 s → keyframe 12 has 0 usable observations
+landmarks refreshed      10-11 poses in the window, ~1200-1330 factors, poses within ~1.3 cm
+```
+
+**Gauge after marginalization.** Keyframes 0 and 1 carry the prior and the
+range factor. When they leave the window those factors are folded into the
+marginal prior on the remaining variables, so the 7 gauge DOF stay fixed —
+verified by `FixedLag.AccuracyHoldsAfterTheAnchorsAreMarginalized`.
+
+**Eigen gotcha with Values.** `values.insert(key, a + b)` with Eigen vectors
+does not compile (a wall of `GenericValue` / `CwiseBinaryOp` errors): `a + b`
+is an unevaluated *expression*, not a `Point3`. Wrap it:
+`values.insert(key, gtsam::Point3(a + b))`.

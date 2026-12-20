@@ -32,8 +32,11 @@ namespace gtsam_vio
     static constexpr double kScaleAnchorSigma = 1e-3;
     /// @}
 
-    /// @name ISAM2
+    /// @name ISAM2 / fixed-lag smoother
     /// @{
+    /// Fixed-lag window [s]: variables last touched longer ago are marginalized.
+    /// 2 s at ~5 keyframes/s keeps ~10 keyframes (VINS-Mono's window is 10).
+    static constexpr double kSmootherLagSec = 4.0;
     static constexpr double kRelinearizeThreshold = 0.01; ///< Relinearize a variable once its update exceeds this.
     static constexpr int kRelinearizeSkip = 1;            ///< Check for relinearization every N updates.
     static constexpr std::size_t kMinKeyframeObservations = 6; ///< A pose needs >= 3 points (2 equations each) for 6 DOF; use some margin.

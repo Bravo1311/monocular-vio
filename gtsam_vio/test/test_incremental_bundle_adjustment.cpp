@@ -16,6 +16,10 @@
  *   stops relinearizing a variable once its correction drops below
  *   relinearizeThreshold, and settles at error ~4e-5); with 0.5 px noise,
  *   poses come back within 3 cm.
+ * - Lesson 7.4 (fixed-lag window, 2 s): on a 30-keyframe flight, old poses are
+ *   marginalized and the window stays ~10 poses; landmarks stay while they are
+ *   seen and leave once unseen for longer than the window; accuracy holds after
+ *   the gauge-fixing keyframes 0 and 1 have been marginalized.
  * - Lesson 7.3 (gauge): exactly 7 DOF are fixed. An imperfect bootstrap pose
  *   for X(1) gets corrected (only its distance to X(0) is held), and the map
  *   is as accurate as with a perfect bootstrap. Without any anchor, ISAM2
@@ -23,6 +27,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <set>
 #include <stdexcept>
 
 #include <gtsam/nonlinear/ISAM2.h>
@@ -50,7 +55,7 @@ namespace
   IncrementalBundleAdjustment initialized(const SyntheticScene & scene, double landmark_error)
   {
     IncrementalBundleAdjustment ba(scene.K);
-    ba.initialize(scene.true_poses[0], scene.true_poses[1], bootstrapGuesses(scene, landmark_error),
+    ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), scene.true_poses[1], bootstrapGuesses(scene, landmark_error),
                   bootstrapObservations(scene));
     return ba;
   }
@@ -80,14 +85,14 @@ TEST(IncrementalBundleAdjustment, InitializeTwiceThrows)
 {
   const SyntheticScene scene = makeScene();
   IncrementalBundleAdjustment ba = initialized(scene, 0.3);
-  EXPECT_THROW(ba.initialize(scene.true_poses[0], scene.true_poses[1], {}, {}), std::logic_error);
+  EXPECT_THROW(ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), scene.true_poses[1], {}, {}), std::logic_error);
 }
 
 TEST(IncrementalBundleAdjustment, AddKeyframeBeforeInitializeThrows)
 {
   const SyntheticScene scene = makeScene();
   IncrementalBundleAdjustment ba(scene.K);
-  EXPECT_THROW(ba.addKeyframe(2, scene.true_poses[2], observationsOf(scene, 2)), std::logic_error);
+  EXPECT_THROW(ba.addKeyframe(2, keyframeTime(2), scene.true_poses[2], observationsOf(scene, 2)), std::logic_error);
 }
 
 TEST(IncrementalBundleAdjustment, AddKeyframeUsesOnlyLandmarksInTheGraph)
@@ -100,7 +105,7 @@ TEST(IncrementalBundleAdjustment, AddKeyframeUsesOnlyLandmarksInTheGraph)
   for (const Observation & o : observations) usable += ba.hasLandmark(o.landmark) ? 1 : 0;
   ASSERT_LT(usable, observations.size()); // keyframe 2 does see some new landmarks
 
-  EXPECT_EQ(ba.addKeyframe(2, scene.true_poses[2], observations), usable);
+  EXPECT_EQ(ba.addKeyframe(2, keyframeTime(2), scene.true_poses[2], observations), usable);
   EXPECT_EQ(ba.numLandmarks(), bootstrapLandmarks(scene).size()); // no landmark added
 }
 
@@ -114,7 +119,7 @@ TEST(IncrementalBundleAdjustment, TooFewObservationsThrowsAndAddsNothing)
   {
     if (ba.hasLandmark(o.landmark) && few.size() < 3) few.push_back(o);
   }
-  EXPECT_THROW(ba.addKeyframe(2, scene.true_poses[2], few), std::runtime_error);
+  EXPECT_THROW(ba.addKeyframe(2, keyframeTime(2), scene.true_poses[2], few), std::runtime_error);
   EXPECT_ANY_THROW(ba.pose(2)); // X(2) must not be in the graph
 }
 
@@ -127,7 +132,7 @@ TEST(IncrementalBundleAdjustment, RecoversTheTruthKeyframeByKeyframe)
   for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
   {
     // Up to ~3 degrees and 0.1 units off, like an imperfect PnP pose.
-    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+    ba.addKeyframe(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
   }
   ba.refine(5);
 
@@ -153,7 +158,7 @@ TEST(IncrementalBundleAdjustment, NoisyPixelsGiveCentimetreLevelPoses)
 
   for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
   {
-    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+    ba.addKeyframe(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
   }
   ba.refine(5);
 
@@ -199,11 +204,11 @@ TEST(Gauge, ImperfectBootstrapPoseIsCorrected)
   ASSERT_GT((wrong_x1.translation() - scene.true_poses[1].translation()).norm(), 0.005); // test setup check
 
   IncrementalBundleAdjustment ba(scene.K);
-  ba.initialize(scene.true_poses[0], wrong_x1, bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
+  ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), wrong_x1, bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
   Perturber perturber(17);
   for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
   {
-    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+    ba.addKeyframe(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
   }
   ba.refine(5);
 
@@ -225,17 +230,124 @@ TEST(Gauge, ImperfectBootstrapDoesNotDistortTheMap)
   SyntheticScene scene = makeScene();
   addPixelNoise(scene, 0.5);
   IncrementalBundleAdjustment ba(scene.K);
-  ba.initialize(scene.true_poses[0], wrongBootstrapPose(scene, 0.02, 0.1), bootstrapGuesses(scene, 0.3),
+  ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), wrongBootstrapPose(scene, 0.02, 0.1), bootstrapGuesses(scene, 0.3),
                 bootstrapObservations(scene));
   Perturber perturber(17);
   for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
   {
-    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+    ba.addKeyframe(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
   }
   ba.refine(5);
 
   for (std::size_t k = 0; k < scene.true_poses.size(); ++k)
   {
+    const double position_error = (ba.pose(k).translation() - scene.true_poses[k].translation()).norm();
+    EXPECT_LT(position_error, 0.03) << "keyframe " << k;
+  }
+}
+
+// ---------------------------------------------------------------- lesson 7.4
+
+namespace
+{
+
+  /// Flies `scene` through a fresh smoother: bootstrap on keyframes 0 and 1, then
+  /// every further keyframe with a perturbed pose guess. `keep` filters the
+  /// observations of keyframes >= 2 (default: all).
+  template <typename Keep>
+  IncrementalBundleAdjustment fly(const SyntheticScene & scene, Keep keep)
+  {
+    IncrementalBundleAdjustment ba(scene.K, 2.0);
+    ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), scene.true_poses[1],
+                  bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
+    Perturber perturber(17);
+    for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+    {
+      std::vector<Observation> observations;
+      for (const Observation & o : observationsOf(scene, k))
+      {
+        if (keep(o)) observations.push_back(o);
+      }
+      ba.addKeyframe(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observations);
+    }
+    return ba;
+  }
+
+  IncrementalBundleAdjustment fly(const SyntheticScene & scene)
+  {
+    return fly(scene, [](const Observation &) { return true; });
+  }
+
+} // namespace
+
+TEST(FixedLag, FlightSceneIsUsable)
+{
+  // Sanity check of the test scene itself: the bootstrap landmarks stay in view.
+  const SyntheticScene scene = makeFlightScene();
+  const std::vector<std::size_t> landmarks = bootstrapLandmarks(scene);
+  ASSERT_GT(landmarks.size(), 100u);
+  ASSERT_GT(observationsOf(scene, 29).size(), 100u);
+}
+
+// The window is 2 s = 10 keyframe intervals: after 30 keyframes (5.8 s), the
+// early keyframes must be gone and the window must hold ~10 poses, not 30.
+TEST(FixedLag, OldKeyframesAreMarginalized)
+{
+  const IncrementalBundleAdjustment ba = fly(makeFlightScene());
+
+  EXPECT_FALSE(ba.hasPose(0));
+  EXPECT_FALSE(ba.hasPose(15));
+  EXPECT_ANY_THROW(ba.pose(0));
+  EXPECT_TRUE(ba.hasPose(29));
+  EXPECT_GE(ba.numPoses(), 10u);
+  EXPECT_LE(ba.numPoses(), 11u);
+}
+
+// Every landmark keyframe 29 sees is still in the window, although all of them
+// were created at t = 0.2 s, 5.6 s ago. Fails (the flight runs out of usable
+// observations around keyframe 12) if landmark timestamps are not refreshed.
+TEST(FixedLag, LandmarksStayWhileTheyAreSeen)
+{
+  const SyntheticScene scene = makeFlightScene();
+  const IncrementalBundleAdjustment ba = fly(scene);
+
+  for (const Observation & o : observationsOf(scene, 29))
+  {
+    EXPECT_TRUE(ba.hasLandmark(o.landmark)) << "landmark " << o.landmark;
+  }
+}
+
+// Five landmarks are never observed again after the bootstrap (t = 0.2 s): they
+// must leave the window once the newest keyframe is more than 2 s later.
+TEST(FixedLag, UnseenLandmarksAreMarginalized)
+{
+  const SyntheticScene scene = makeFlightScene();
+  const std::vector<std::size_t> bootstrap = bootstrapLandmarks(scene);
+  const std::set<std::size_t> hidden(bootstrap.begin(), bootstrap.begin() + 5);
+  const IncrementalBundleAdjustment ba = fly(scene, [&](const Observation & o) { return hidden.count(o.landmark) == 0; });
+
+  for (std::size_t j : hidden)
+  {
+    EXPECT_FALSE(ba.hasLandmark(j)) << "landmark " << j;
+  }
+  EXPECT_EQ(ba.numLandmarks(), bootstrap.size() - hidden.size());
+}
+
+// Keyframes 0 and 1 carried the gauge anchors (prior + range). After they are
+// marginalized, their information lives on as a marginal prior: the solution
+// must not drift. With 0.5 px noise, every pose in the window is within 3 cm.
+TEST(FixedLag, AccuracyHoldsAfterTheAnchorsAreMarginalized)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  IncrementalBundleAdjustment ba = fly(scene);
+  ba.refine(3);
+
+  ASSERT_FALSE(ba.hasPose(0));
+  ASSERT_FALSE(ba.hasPose(1));
+  for (std::size_t k = 0; k < scene.true_poses.size(); ++k)
+  {
+    if (!ba.hasPose(k)) continue;
     const double position_error = (ba.pose(k).translation() - scene.true_poses[k].translation()).norm();
     EXPECT_LT(position_error, 0.03) << "keyframe " << k;
   }

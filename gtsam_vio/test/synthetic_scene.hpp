@@ -66,6 +66,48 @@ namespace gtsam_vio::testing
     return scene;
   }
 
+  /// Keyframe times of the synthetic scenes: 5 keyframes per second [s].
+  inline double keyframeTime(std::size_t k) { return 0.2 * static_cast<double>(k); }
+
+  /**
+   * @brief A longer flight that keeps the same landmarks in view (lesson 7.4).
+   *
+   * The camera sways left-right (+-0.8 units), bobs and turns a little, so the
+   * landmarks in front stay visible for the whole flight: only the fixed-lag
+   * window, not the field of view, decides which variables leave the graph.
+   */
+  inline SyntheticScene makeFlightScene(std::size_t keyframes = 30, std::size_t landmarks = 120,
+                                        unsigned seed = 7)
+  {
+    SyntheticScene scene;
+    scene.K = boost::make_shared<gtsam::Cal3_S2>(458.0, 458.0, 0.0, 376.0, 240.0);
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> ux(-3.0, 3.0), uy(-1.2, 1.2), uz(4.0, 8.0);
+    for (std::size_t k = 0; k < keyframes; ++k)
+    {
+      const double a = 0.35 * static_cast<double>(k);
+      scene.true_poses.emplace_back(gtsam::Rot3::Ry(0.04 * std::sin(0.5 * a)),
+                                    gtsam::Point3(0.8 * std::sin(a), 0.1 * std::sin(0.7 * a), 0.2 * std::sin(0.3 * a)));
+    }
+    for (std::size_t j = 0; j < landmarks; ++j)
+    {
+      scene.true_landmarks.emplace_back(ux(rng), uy(rng), uz(rng));
+    }
+    for (std::size_t k = 0; k < keyframes; ++k)
+    {
+      const gtsam::PinholeCamera<gtsam::Cal3_S2> camera(scene.true_poses[k], *scene.K);
+      for (std::size_t j = 0; j < landmarks; ++j)
+      {
+        const auto [pixel, in_front] = camera.projectSafe(scene.true_landmarks[j]);
+        if (in_front && pixel.x() >= 0 && pixel.x() < 752 && pixel.y() >= 0 && pixel.y() < 480)
+        {
+          scene.observations.push_back({k, j, pixel});
+        }
+      }
+    }
+    return scene;
+  }
+
   /// The observations made by keyframe k.
   inline std::vector<Observation> observationsOf(const SyntheticScene & scene, std::size_t k)
   {

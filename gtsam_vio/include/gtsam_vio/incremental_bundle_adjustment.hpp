@@ -1,6 +1,15 @@
 /**
  * @file incremental_bundle_adjustment.hpp
- * @brief Keyframe-by-keyframe bundle adjustment with ISAM2.
+ * @brief Keyframe-by-keyframe bundle adjustment in a fixed-lag window (ISAM2 underneath).
+ *
+ * Lesson 7.4: the solver is gtsam::IncrementalFixedLagSmoother, as in the thesis
+ * gtsam_fusion package. Every variable carries a timestamp; variables whose
+ * timestamp is older than (newest timestamp - lag) are marginalized, so the
+ * graph stays bounded. Timestamp rules:
+ * - a pose X(k): the time of keyframe k;
+ * - a landmark L(j): the time it was LAST SEEN, refreshed on every observation.
+ *   (A landmark keyed by its creation time would be marginalized while the
+ *   camera still sees it.)
  *
  * Lesson 7.2. The factor graph is the usual bundle-adjustment graph (one
  * projection factor per observation, priors anchoring the gauge); what is
@@ -22,9 +31,12 @@
 #include <gtsam/geometry/Cal3_S2.h>
 #include <gtsam/geometry/Pose3.h>
 #include <gtsam/linear/NoiseModel.h>
-#include <gtsam/nonlinear/ISAM2.h>
+#include <gtsam/nonlinear/NonlinearFactorGraph.h>
+#include <gtsam/nonlinear/Values.h>
+#include <gtsam_unstable/nonlinear/IncrementalFixedLagSmoother.h>
 
 #include "gtsam_vio/types.hpp"
+#include "gtsam_vio/vio_params.hpp"
 
 namespace gtsam_vio
 {
@@ -36,9 +48,9 @@ namespace gtsam_vio
    *
    * @par Usage
    * @code
-   *   IncrementalBundleAdjustment ba(K);
-   *   ba.initialize(T_wc0, T_wc1, landmark_guesses, observations_of_keyframes_0_and_1);
-   *   ba.addKeyframe(2, pose_guess_2, observations_of_keyframe_2);
+   *   IncrementalBundleAdjustment ba(K);               // window VioConstants::kSmootherLagSec
+   *   ba.initialize(t0, T_wc0, t1, T_wc1, landmark_guesses, observations_of_keyframes_0_and_1);
+   *   ba.addKeyframe(2, t2, pose_guess_2, observations_of_keyframe_2);
    *   ba.addKeyframe(3, ...);
    *   ba.pose(3);   // current estimate
    * @endcode
@@ -46,8 +58,13 @@ namespace gtsam_vio
   class IncrementalBundleAdjustment
   {
   public:
-    /// Creates the ISAM2 solver (see the constructor for its parameters).
-    explicit IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K);
+    /**
+     * @brief Creates the fixed-lag smoother.
+     * @param K Pinhole calibration.
+     * @param lag_s Window length [s].
+     */
+    explicit IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K,
+                                         double lag_s = VioConstants::kSmootherLagSec);
 
     /**
      * @brief First update: the bootstrap pair and the landmarks it saw.
@@ -63,12 +80,15 @@ namespace gtsam_vio
      * adds L(j) for every entry of landmark_guesses; adds one projection factor
      * per observation whose landmark is in landmark_guesses. Then one ISAM2 update.
      *
+     * Timestamps: X(0) at t0, X(1) at t1, every landmark at t1 (last seen by keyframe 1).
+     *
+     * @param t0, t1 Times of the bootstrap keyframes [s].
      * @param T_wc0, T_wc1 Bootstrap keyframe poses (camera -> world).
      * @param landmark_guesses Initial position of each landmark to add, by index.
      * @param observations Observations of keyframes 0 and 1.
      * @throws std::logic_error If called twice.
      */
-    void initialize(const gtsam::Pose3 & T_wc0, const gtsam::Pose3 & T_wc1,
+    void initialize(double t0, const gtsam::Pose3 & T_wc0, double t1, const gtsam::Pose3 & T_wc1,
                     const std::map<std::size_t, gtsam::Point3> & landmark_guesses,
                     const std::vector<Observation> & observations);
 
@@ -80,14 +100,17 @@ namespace gtsam_vio
      * exception is thrown (a pose with too few factors is undetermined, and
      * ISAM2 would fail with an indeterminant linear system).
      *
+     * Timestamps: X(k) at t, and every landmark it observes refreshed to t.
+     *
      * @param keyframe Index k of the new keyframe (key X(k)).
+     * @param t Time of the keyframe [s]; must not decrease.
      * @param pose_guess Initial value of X(k), e.g. the frontend's PnP pose.
      * @param observations Observations of this keyframe.
      * @return Number of projection factors added.
      * @throws std::logic_error If not initialized.
      * @throws std::runtime_error If too few usable observations.
      */
-    std::size_t addKeyframe(std::size_t keyframe, const gtsam::Pose3 & pose_guess,
+    std::size_t addKeyframe(std::size_t keyframe, double t, const gtsam::Pose3 & pose_guess,
                             const std::vector<Observation> & observations);
 
     /**
@@ -98,16 +121,22 @@ namespace gtsam_vio
      */
     void refine(std::size_t iterations);
 
+    /// True if X(keyframe) is in the window (added and not yet marginalized).
+    bool hasPose(std::size_t keyframe) const;
+
+    /// Number of poses in the window.
+    std::size_t numPoses() const;
+
     /// Current estimate of X(keyframe). Throws if the keyframe is not in the graph.
     gtsam::Pose3 pose(std::size_t keyframe) const;
 
     /// Current estimate of L(landmark). Throws if the landmark is not in the graph.
     gtsam::Point3 landmark(std::size_t landmark) const;
 
-    /// True if L(landmark) is in the graph.
+    /// True if L(landmark) is in the window (added and not yet marginalized).
     bool hasLandmark(std::size_t landmark) const { return landmarks_.count(landmark) > 0; }
 
-    /// Number of landmarks in the graph.
+    /// Number of landmarks in the window.
     std::size_t numLandmarks() const { return landmarks_.size(); }
 
     /// Total graph error 0.5 * sum((residual / sigma)^2) at the current estimate.
@@ -116,12 +145,19 @@ namespace gtsam_vio
     bool isInitialized() const { return initialized_; }
 
   private:
-    gtsam::ISAM2 isam_;                  ///< The incremental solver; owns the graph and the estimate.
+    /**
+     * @brief Hands new factors, values and timestamps to the smoother, then
+     *        forgets landmarks that the smoother has marginalized.
+     */
+    void update(const gtsam::NonlinearFactorGraph & new_factors, const gtsam::Values & new_values,
+                const gtsam::FixedLagSmoother::KeyTimestampMap & new_timestamps);
+
+    gtsam::IncrementalFixedLagSmoother smoother_; ///< ISAM2 + fixed-lag marginalization; owns graph and estimate.
     gtsam::Cal3_S2::shared_ptr K_;       ///< Calibration shared by all projection factors.
     gtsam::SharedNoiseModel pixel_noise_; ///< Isotropic VioConstants::kPixelSigma, 2D.
     gtsam::SharedNoiseModel anchor_noise_; ///< Isotropic VioConstants::kAnchorPriorSigma, 6D.
     gtsam::SharedNoiseModel scale_noise_;  ///< Isotropic VioConstants::kScaleAnchorSigma, 1D.
-    std::set<std::size_t> landmarks_;    ///< Landmark indices that have an L(j) in the graph.
+    std::set<std::size_t> landmarks_;    ///< Landmark indices that have an L(j) in the window.
     bool initialized_{false};
   };
 
