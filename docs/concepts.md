@@ -488,3 +488,39 @@ enough to break at ~20 %. The standard recipe (ORB-SLAM, Kimera): **robust
 loss to survive, then detect and remove** factors whose error exceeds a
 chi-square bound (2 DOF, 95 %: 5.991 → √5.991·σ = 2.45 px), then optimize
 again without them.
+
+## 17. When a track becomes a landmark: parallax angle, not pixel motion
+
+A new KLT track can only become a landmark once its depth is known, and depth
+comes from **seeing the point from two different places**. The measure is the
+**angle between the two viewing rays** (in the world frame):
+
+```
+ray direction (world) = R_wc · K⁻¹ · (u, v, 1)
+parallax              = angle between the two directions
+```
+
+- **Rotation does not count.** Turning the camera by 10° moves a pixel ~80 px,
+  but the ray in the world is the same line: parallax 0. (Same reason as the
+  rotation-compensated keyframe rule, §10.)
+- **Depth accuracy ∝ angle.** Depth error ≈ depth × (pixel noise / f) / angle.
+  At 1.5° (0.026 rad), 1 px noise and f = 458: ≈ 0.0022 / 0.026 ≈ 8 % of the depth.
+  Wait for a larger angle → better depth but later landmarks.
+- Our rule (`kMinTriangulationAngleDeg = 1.5`): triangulate as soon as the newest
+  ray makes ≥ 1.5° with any earlier ray of the track, then check the point is in
+  front of every camera and every observation reprojects within 2.45 px; else
+  drop the track.
+- **Lost tracks never come back.** KLT gives a re-detected corner a new id, so a
+  pending track missing from a keyframe is deleted.
+
+**Backend triangulates, not the frontend.** The frontend's poses come from PnP
+against a map that drifts; the backend's keyframe poses are optimized. New
+landmarks are therefore born in the backend (ORB-SLAM's LocalMapping and
+Kimera's smart factors do the same).
+
+**GTSAM gotcha: three exception types.** `triangulatePoint3(..., optimize=true)`
+can throw `TriangulationUnderconstrainedException` and
+`TriangulationCheiralityException` (both `std::runtime_error`), and — from the
+nonlinear refinement when the DLT point is behind a camera —
+`gtsam::CheiralityException`, which derives only from `std::exception`.
+Catching `std::runtime_error` lets the third one escape; catch `std::exception`.

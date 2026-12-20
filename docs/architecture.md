@@ -54,7 +54,7 @@ which is refreshed after every backend update.
 | `keyframe_id`, `timestamp_ns` | identity and time | key `X(k)`, later the IMU interval |
 | `pose_guess` | `R, t` world → camera (from PnP) | initial value of `X(k)` |
 | `observations` | `(landmark_id, u, v)` | one projection factor each |
-| `landmark_guesses` | `landmark_id → (x, y, z)` from the frontend's triangulation | initial values of new `L(j)` |
+| ~~`landmark_guesses`~~ | dropped (lesson 8.1): the backend's `LandmarkManager` triangulates new tracks itself, from optimized keyframe poses rather than the frontend's drifting PnP poses | — |
 
 **Backend → frontend: `BackendResult`**
 

@@ -23,6 +23,7 @@ include_directories(include)
 add_library(vio_core
   src/pose_conversions.cpp
   src/incremental_bundle_adjustment.cpp
+  src/landmark_manager.cpp
 )
 target_link_libraries(vio_core gtsam gtsam_unstable Eigen3::Eigen)
 
@@ -35,6 +36,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_incremental_bundle_adjustment test/test_incremental_bundle_adjustment.cpp)
   target_link_libraries(test_incremental_bundle_adjustment vio_core)
+
+  ament_add_gtest(test_landmark_manager test/test_landmark_manager.cpp)
+  target_link_libraries(test_landmark_manager vio_core)
 endif()
 
 install(TARGETS

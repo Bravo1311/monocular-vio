@@ -43,6 +43,14 @@ namespace gtsam_vio
     static constexpr double kOutlierThresholdPx = 2.448;
     /// @}
 
+    /// @name Landmark creation (lesson 8.1)
+    /// @{
+    /// Minimum angle between two viewing rays of a track before it is triangulated [deg].
+    /// Depth error grows like (pixel noise) / angle: at 1.5 deg and 1 px (f = 458),
+    /// depth is known to ~8 %. ORB-SLAM uses ~1.15 deg (cos parallax < 0.9998).
+    static constexpr double kMinTriangulationAngleDeg = 1.5;
+    /// @}
+
     /// @name ISAM2 / fixed-lag smoother
     /// @{
     /// Fixed-lag window [s]: variables last touched longer ago are marginalized.
