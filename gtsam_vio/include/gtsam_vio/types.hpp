@@ -1,0 +1,29 @@
+/**
+ * @file types.hpp
+ * @brief Plain data types exchanged between the Python frontend and the VIO core.
+ */
+#pragma once
+
+#include <Eigen/Dense>
+#include <gtsam/inference/Symbol.h>
+
+namespace gtsam_vio
+{
+
+  using gtsam::symbol_shorthand::L; ///< Key generator for landmark variables (Point3).
+  using gtsam::symbol_shorthand::X; ///< Key generator for keyframe pose variables (Pose3, camera -> world).
+
+  /**
+   * @brief A camera pose in the frontend's convention (world -> camera, OpenCV).
+   *
+   * X_camera = R * X_world + t. The vector t is NOT the camera position; the
+   * position is C = -R^T * t. Mirrors monocular_vio.vo.Pose
+   * (docs/concepts.md, section 3).
+   */
+  struct WorldToCamera
+  {
+    Eigen::Matrix3d R; ///< Rotation from world axes to camera axes.
+    Eigen::Vector3d t; ///< Translation in camera axes [map units].
+  };
+
+} // namespace gtsam_vio
