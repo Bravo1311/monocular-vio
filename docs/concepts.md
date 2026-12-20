@@ -325,3 +325,44 @@ venv's Python.
   came out at (1.04, 0.48, 4.8) after a single update: closer, not converged.
   More updates (or `relinearizeSkip`/extra `update()` calls) continue the
   convergence. Batch Levenberg–Marquardt iterates until converged.
+
+## 13. Batch bundle adjustment vs ISAM2: same graph, different feeding
+
+**The graph is identical.** Projection factors, priors, keys `X(k)`/`L(j)`
+and noise models are the same whether you solve with Levenberg-Marquardt or
+ISAM2. What differs is how the graph reaches the solver:
+
+| | Batch (Levenberg-Marquardt) | ISAM2 |
+|---|---|---|
+| Input | the whole graph + all initial values, once | only the *new* factors + *new* variables, per keyframe |
+| Work per call | re-solves everything, iterates to convergence | updates the existing solution; only the part of the Bayes tree the new factors touch is recomputed |
+| One call is | a full solve (many iterations) | **one** Gauss-Newton step (see §12) |
+| Final accuracy | to machine precision | to the relinearization threshold |
+
+**Rule for `isam.update(new_factors, new_values)`:** every variable is
+inserted in `new_values` exactly once — in the same update as, or before,
+the first factor that uses it. Inserting a key twice throws; a factor on a
+key ISAM2 has never seen throws.
+
+**Why ISAM2 stops short of the exact answer.** ISAM2 keeps each variable's
+linearization point fixed until its accumulated correction exceeds
+`relinearizeThreshold` (we use 0.01). Below that, it keeps solving the
+*linear* approximation and never re-linearizes. Measured on the 6-keyframe
+synthetic scene with exact pixels (lesson 7.2):
+
+```
+after the last keyframe   error 5.89
+1 extra update            error 6.4e-5   max pose error 0.03 mm
+2+ extra updates          error 3.7e-5   max pose error 0.02 mm   ← stays here
+batch LM, same problem    error 4e-25
+```
+
+0.02 mm is irrelevant next to real pixel noise (0.5 px of noise gives ~1-2 cm
+here), so the threshold is a good trade: much less relinearization work per
+keyframe. Lower it only if a test or an application needs the last decimals.
+
+**A new pose needs enough factors.** A Pose3 has 6 unknowns; each pixel gives
+2 equations, so a keyframe with fewer than 3 observations of known landmarks
+is undetermined and ISAM2 throws `IndeterminantLinearSystemException`. That's
+why `addKeyframe()` refuses keyframes with too few usable observations
+(`kMinKeyframeObservations = 6`, a margin over the minimum of 3).

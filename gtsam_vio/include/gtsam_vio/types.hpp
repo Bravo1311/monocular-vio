@@ -4,7 +4,10 @@
  */
 #pragma once
 
+#include <cstddef>
+
 #include <Eigen/Dense>
+#include <gtsam/geometry/Point2.h>
 #include <gtsam/inference/Symbol.h>
 
 namespace gtsam_vio
@@ -24,6 +27,18 @@ namespace gtsam_vio
   {
     Eigen::Matrix3d R; ///< Rotation from world axes to camera axes.
     Eigen::Vector3d t; ///< Translation in camera axes [map units].
+  };
+
+  /**
+   * @brief One pixel measurement: keyframe `keyframe` saw landmark `landmark` at `pixel`.
+   *
+   * Becomes one projection factor between X(keyframe) and L(landmark).
+   */
+  struct Observation
+  {
+    std::size_t keyframe; ///< Index of the observing keyframe (key X(keyframe)).
+    std::size_t landmark; ///< Index of the observed landmark (key L(landmark)).
+    gtsam::Point2 pixel;  ///< Undistorted pixel (u, v) [px].
   };
 
 } // namespace gtsam_vio

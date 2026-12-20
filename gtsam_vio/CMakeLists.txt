@@ -22,6 +22,7 @@ include_directories(include)
 # node later, and testable on its own.
 add_library(vio_core
   src/pose_conversions.cpp
+  src/incremental_bundle_adjustment.cpp
 )
 target_link_libraries(vio_core gtsam gtsam_unstable Eigen3::Eigen)
 
@@ -31,6 +32,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_pose_conversions test/test_pose_conversions.cpp)
   target_link_libraries(test_pose_conversions vio_core)
+
+  ament_add_gtest(test_incremental_bundle_adjustment test/test_incremental_bundle_adjustment.cpp)
+  target_link_libraries(test_incremental_bundle_adjustment vio_core)
 endif()
 
 install(TARGETS

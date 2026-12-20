@@ -1,0 +1,136 @@
+/**
+ * @file synthetic_scene.hpp
+ * @brief A small synthetic scene with known truth, for testing the backend.
+ *
+ * @details
+ * Cameras move sideways along world x and look along +z with small heading
+ * changes, like the start of a monocular VO run (world = first camera, axes
+ * x right, y down, z forward). Landmarks fill a box 4-8 units in front.
+ * Observations are exact projections; noise and wrong initial guesses are
+ * added by the helpers, so every test knows the true answer.
+ */
+#pragma once
+
+#include <map>
+#include <random>
+#include <vector>
+
+#include <gtsam/geometry/Cal3_S2.h>
+#include <gtsam/geometry/PinholeCamera.h>
+#include <gtsam/geometry/Pose3.h>
+
+#include "gtsam_vio/types.hpp"
+
+namespace gtsam_vio::testing
+{
+
+  struct SyntheticScene
+  {
+    gtsam::Cal3_S2::shared_ptr K;
+    std::vector<gtsam::Pose3> true_poses;      ///< T_wc.
+    std::vector<gtsam::Point3> true_landmarks;
+    std::vector<Observation> observations;     ///< Exact pixels inside a 752 x 480 image.
+  };
+
+  /// Builds `keyframes` cameras 0.3 units apart and `landmarks` points; seeded, so repeatable.
+  inline SyntheticScene makeScene(std::size_t keyframes = 6, std::size_t landmarks = 80,
+                                  unsigned seed = 7)
+  {
+    SyntheticScene scene;
+    scene.K = boost::make_shared<gtsam::Cal3_S2>(458.0, 458.0, 0.0, 376.0, 240.0);
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> ux(-2.0, 3.5), uy(-1.2, 1.2), uz(4.0, 8.0);
+
+    for (std::size_t k = 0; k < keyframes; ++k)
+    {
+      const double heading = 0.03 * std::sin(0.8 * static_cast<double>(k)); // a few degrees
+      scene.true_poses.emplace_back(gtsam::Rot3::Ry(heading),
+                                    gtsam::Point3(0.3 * static_cast<double>(k), 0.0, 0.0));
+    }
+    for (std::size_t j = 0; j < landmarks; ++j)
+    {
+      scene.true_landmarks.emplace_back(ux(rng), uy(rng), uz(rng));
+    }
+    for (std::size_t k = 0; k < keyframes; ++k)
+    {
+      const gtsam::PinholeCamera<gtsam::Cal3_S2> camera(scene.true_poses[k], *scene.K);
+      for (std::size_t j = 0; j < landmarks; ++j)
+      {
+        const auto [pixel, in_front] = camera.projectSafe(scene.true_landmarks[j]);
+        if (in_front && pixel.x() >= 0 && pixel.x() < 752 && pixel.y() >= 0 && pixel.y() < 480)
+        {
+          scene.observations.push_back({k, j, pixel});
+        }
+      }
+    }
+    return scene;
+  }
+
+  /// The observations made by keyframe k.
+  inline std::vector<Observation> observationsOf(const SyntheticScene & scene, std::size_t k)
+  {
+    std::vector<Observation> selected;
+    for (const Observation & observation : scene.observations)
+    {
+      if (observation.keyframe == k) selected.push_back(observation);
+    }
+    return selected;
+  }
+
+  /// Indices of landmarks seen by both keyframe 0 and keyframe 1.
+  inline std::vector<std::size_t> bootstrapLandmarks(const SyntheticScene & scene)
+  {
+    std::vector<bool> in0(scene.true_landmarks.size(), false);
+    std::vector<std::size_t> both;
+    for (const Observation & o : observationsOf(scene, 0)) in0[o.landmark] = true;
+    for (const Observation & o : observationsOf(scene, 1))
+    {
+      if (in0[o.landmark]) both.push_back(o.landmark);
+    }
+    return both;
+  }
+
+  /// Random perturbations of up to the given size, seeded.
+  class Perturber
+  {
+  public:
+    explicit Perturber(unsigned seed) : rng_(seed), unit_(-1.0, 1.0) {}
+
+    gtsam::Vector3 jitter(double size) { return gtsam::Vector3(unit_(rng_), unit_(rng_), unit_(rng_)) * size; }
+
+    gtsam::Pose3 pose(const gtsam::Pose3 & truth, double rotation_rad, double position)
+    {
+      return gtsam::Pose3(truth.rotation() * gtsam::Rot3::Expmap(jitter(rotation_rad)),
+                          truth.translation() + jitter(position));
+    }
+
+  private:
+    std::mt19937 rng_;
+    std::uniform_real_distribution<double> unit_;
+  };
+
+  /// Bootstrap landmarks with initial guesses up to `size` away from the truth.
+  inline std::map<std::size_t, gtsam::Point3> bootstrapGuesses(const SyntheticScene & scene, double size,
+                                                               unsigned seed = 11)
+  {
+    Perturber perturber(seed);
+    std::map<std::size_t, gtsam::Point3> guesses;
+    for (std::size_t j : bootstrapLandmarks(scene))
+    {
+      guesses[j] = scene.true_landmarks[j] + perturber.jitter(size);
+    }
+    return guesses;
+  }
+
+  /// Adds Gaussian pixel noise with standard deviation `sigma` [px] to every observation.
+  inline void addPixelNoise(SyntheticScene & scene, double sigma, unsigned seed = 13)
+  {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> noise(0.0, sigma);
+    for (Observation & observation : scene.observations)
+    {
+      observation.pixel += gtsam::Point2(noise(rng), noise(rng));
+    }
+  }
+
+} // namespace gtsam_vio::testing
