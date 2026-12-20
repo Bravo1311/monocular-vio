@@ -1,0 +1,45 @@
+# Development container: edit on the host, build and run inside.
+#   docker compose -f docker/compose.yaml build
+#   docker compose -f docker/compose.yaml up -d
+#   docker compose -f docker/compose.yaml exec dev bash
+name: monocular-vio
+
+services:
+  dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: dev
+      args:
+        BUILD_JOBS: ${BUILD_JOBS:-8}
+        GTSAM_REF: ${GTSAM_REF:-4.2.0}
+    image: monocular-vio:dev
+    container_name: monocular-vio-dev
+
+    network_mode: host      # ROS discovery with the PX4 autonomy container
+    ipc: host
+    stdin_open: true
+    tty: true
+
+    # Run as the host user so files created in the mounted repo are not root-owned.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    environment:
+      - HOME=/tmp/home
+      - DISPLAY=${DISPLAY}              # OpenCV windows (live_vo.py)
+      - QT_X11_NO_MITSHM=1
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
+
+    volumes:                            # host_path:container_path
+      - ..:/ws/src/monocular-vio                                   # live repo
+      - ${EUROC_DIR:-/mnt/ubuntu-data/datasets/euroc}:/data/euroc:ro
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      # colcon output in named volumes: incremental across restarts, no
+      # build/ install/ log/ folders in the repo
+      - vio_build:/ws/build
+      - vio_install:/ws/install
+      - vio_log:/ws/log
+
+volumes:
+  vio_build:
+  vio_install:
+  vio_log:
