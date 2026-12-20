@@ -109,6 +109,24 @@ namespace gtsam_vio::testing
     std::uniform_real_distribution<double> unit_;
   };
 
+  /**
+   * @brief Keyframe 1's pose as an imperfect essential-matrix bootstrap would give it.
+   *
+   * Rotation off by up to `rotation_rad`, baseline direction off by up to
+   * `direction_rad`, baseline LENGTH exact (the bootstrap defines the unit of
+   * length, so the length is right by definition).
+   */
+  inline gtsam::Pose3 wrongBootstrapPose(const SyntheticScene & scene, double rotation_rad,
+                                         double direction_rad, unsigned seed = 23)
+  {
+    Perturber perturber(seed);
+    const gtsam::Point3 c0 = scene.true_poses[0].translation();
+    const gtsam::Point3 baseline = scene.true_poses[1].translation() - c0;
+    const gtsam::Rot3 rotation = scene.true_poses[1].rotation() * gtsam::Rot3::Expmap(perturber.jitter(rotation_rad));
+    const gtsam::Point3 direction = gtsam::Rot3::Expmap(perturber.jitter(direction_rad)) * baseline;
+    return gtsam::Pose3(rotation, c0 + direction.normalized() * baseline.norm());
+  }
+
   /// Bootstrap landmarks with initial guesses up to `size` away from the truth.
   inline std::map<std::size_t, gtsam::Point3> bootstrapGuesses(const SyntheticScene & scene, double size,
                                                                unsigned seed = 11)

@@ -366,3 +366,38 @@ keyframe. Lower it only if a test or an application needs the last decimals.
 is undetermined and ISAM2 throws `IndeterminantLinearSystemException`. That's
 why `addKeyframe()` refuses keyframes with too few usable observations
 (`kMinKeyframeObservations = 6`, a margin over the minimum of 3).
+
+## 14. Gauge freedom: fix exactly 7 degrees of freedom, no more
+
+Pixels only tell you how things look *relative to each other*. Move the whole
+scene (3 DOF), rotate it (3 DOF) or scale it (1 DOF) — every projection is
+unchanged. Monocular bundle adjustment therefore has **7 gauge degrees of
+freedom** that the data cannot decide; something else must.
+
+| Anchoring | DOF fixed | Result (6-keyframe synthetic scene) |
+|---|---|---|
+| none | 0 | ISAM2 throws `IndeterminantLinearSystemException` |
+| prior on X(0) | 6 | still throws: scale is free |
+| priors on X(0) **and** X(1) | 12 | solves, but X(1) is **frozen**: if the bootstrap pose is 5.6 mm off, errors grow to 19 cm by keyframe 5 |
+| prior on X(0) + range(X(0), X(1)) | 7 | X(1) corrected to 0.1 mm; errors 1.6 cm (same as a perfect bootstrap) |
+
+**Over-anchoring is the subtle trap.** Fixing too *few* DOF fails loudly
+(exception). Fixing too *many* fails silently: the solver obeys the extra
+constraint, so a wrong bootstrap pose is baked into the map forever. In real
+VO the bootstrap comes from the essential matrix and is never exact — so hold
+only what *defines* the frame: X(0) (origin and axes) and the baseline length
+(the unit of length). The baseline *direction* and X(1)'s orientation are
+measurements like any other and must stay free.
+
+**A stiff anchor can inflate the reported error.** ISAM2 does not apply
+corrections below `relinearizeThreshold`, so a stiff factor can be left
+unsatisfied by a tiny amount. With σ = 1e-6, a 0.2 mm leftover in the
+baseline counts (2e-4 / 1e-6)² / 2 ≈ 2·10⁴ — the graph error looked broken
+while every pose was right. σ = 1e-3 (0.1 % of a unit baseline) gives the
+same poses and an error at the true noise floor. Lesson: when the error looks
+wrong, check the *estimates* before trusting the *number*, and check which
+factor contributes it.
+
+With an IMU (lesson 9+) gravity makes roll and pitch observable and the
+accelerometer makes scale observable: VIO has only **4** gauge DOF
+(position + yaw), which is why VINS-Mono fixes only those.

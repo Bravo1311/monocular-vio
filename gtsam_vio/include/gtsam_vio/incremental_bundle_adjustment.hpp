@@ -52,8 +52,14 @@ namespace gtsam_vio
     /**
      * @brief First update: the bootstrap pair and the landmarks it saw.
      *
-     * Adds X(0) = T_wc0 and X(1) = T_wc1, each with a prior of sigma
-     * VioConstants::kAnchorPriorSigma (fixes position, orientation and scale);
+     * Adds X(0) = T_wc0 and X(1) = T_wc1 and fixes the 7 gauge degrees of freedom
+     * of monocular bundle adjustment, and nothing more (lesson 7.3):
+     * - a prior on X(0) (sigma VioConstants::kAnchorPriorSigma): position and orientation, 6 DOF;
+     * - a range factor between X(0) and X(1) whose measurement is the distance
+     *   between T_wc0 and T_wc1 (sigma VioConstants::kScaleAnchorSigma): scale, 1 DOF.
+     * X(1)'s direction and orientation stay free, so an imperfect bootstrap
+     * (essential-matrix) pose gets corrected by later keyframes.
+     *
      * adds L(j) for every entry of landmark_guesses; adds one projection factor
      * per observation whose landmark is in landmark_guesses. Then one ISAM2 update.
      *
@@ -114,6 +120,7 @@ namespace gtsam_vio
     gtsam::Cal3_S2::shared_ptr K_;       ///< Calibration shared by all projection factors.
     gtsam::SharedNoiseModel pixel_noise_; ///< Isotropic VioConstants::kPixelSigma, 2D.
     gtsam::SharedNoiseModel anchor_noise_; ///< Isotropic VioConstants::kAnchorPriorSigma, 6D.
+    gtsam::SharedNoiseModel scale_noise_;  ///< Isotropic VioConstants::kScaleAnchorSigma, 1D.
     std::set<std::size_t> landmarks_;    ///< Landmark indices that have an L(j) in the graph.
     bool initialized_{false};
   };

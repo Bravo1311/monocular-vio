@@ -5,6 +5,7 @@
 
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
+#include <gtsam/sam/RangeFactor.h>
 #include <gtsam/slam/ProjectionFactor.h>
 
 #include "gtsam_vio/vio_params.hpp"
@@ -33,7 +34,8 @@ namespace gtsam_vio
       : isam_(makeIsam2Params()),
         K_(std::move(K)),
         pixel_noise_(gtsam::noiseModel::Isotropic::Sigma(2, VioConstants::kPixelSigma)),
-        anchor_noise_(gtsam::noiseModel::Isotropic::Sigma(6, VioConstants::kAnchorPriorSigma))
+        anchor_noise_(gtsam::noiseModel::Isotropic::Sigma(6, VioConstants::kAnchorPriorSigma)),
+        scale_noise_(gtsam::noiseModel::Isotropic::Sigma(1, VioConstants::kScaleAnchorSigma))
   {
   }
 
@@ -52,8 +54,14 @@ namespace gtsam_vio
     // 1. The bootstrap pair: values + stiff priors (fix position, orientation, scale)
     new_values.insert(X(0), T_wc0);
     new_values.insert(X(1), T_wc1);
+    // Gauge: exactly 7 DOF.
+    // X(0) fully (6 DOF): defines the origin and the axes.
     new_factors.addPrior(X(0), T_wc0, anchor_noise_);
-    new_factors.addPrior(X(1), T_wc1, anchor_noise_);
+    // Baseline length (1 DOF): defines the unit of length. X(1)'s direction and
+    // rotation stay free, so later keyframes can correct the bootstrap pose.
+    const double baseline = (T_wc1.translation() - T_wc0.translation()).norm();
+    new_factors.emplace_shared<gtsam::RangeFactor<gtsam::Pose3, gtsam::Pose3>>(
+        X(0), X(1), baseline, scale_noise_);
 
     // 2. The landmarks: value + remember which ones exist
     for (const auto &[j, position] : landmark_guesses)
@@ -115,7 +123,10 @@ namespace gtsam_vio
 
   void IncrementalBundleAdjustment::refine(std::size_t iterations)
   {
-    isam_.update();
+    for (std::size_t i = 0; i < iterations; ++i)
+    {
+      isam_.update(); // no new data: one more linearization step
+    }
   }
 
   gtsam::Pose3 IncrementalBundleAdjustment::pose(std::size_t keyframe) const

@@ -16,10 +16,17 @@
  *   stops relinearizing a variable once its correction drops below
  *   relinearizeThreshold, and settles at error ~4e-5); with 0.5 px noise,
  *   poses come back within 3 cm.
+ * - Lesson 7.3 (gauge): exactly 7 DOF are fixed. An imperfect bootstrap pose
+ *   for X(1) gets corrected (only its distance to X(0) is held), and the map
+ *   is as accurate as with a perfect bootstrap. Without any anchor, ISAM2
+ *   cannot solve at all.
  */
 #include <gtest/gtest.h>
 
 #include <stdexcept>
+
+#include <gtsam/nonlinear/ISAM2.h>
+#include <gtsam/slam/ProjectionFactor.h>
 
 #include "gtsam_vio/incremental_bundle_adjustment.hpp"
 #include "synthetic_scene.hpp"
@@ -65,7 +72,8 @@ TEST(IncrementalBundleAdjustment, InitializeAnchorsTheBootstrapPair)
   EXPECT_TRUE(ba.isInitialized());
   EXPECT_EQ(ba.numLandmarks(), bootstrapLandmarks(scene).size());
   EXPECT_TRUE(ba.pose(0).equals(scene.true_poses[0], 1e-6));
-  EXPECT_TRUE(ba.pose(1).equals(scene.true_poses[1], 1e-6));
+  // X(1) is not frozen (lesson 7.3): only its distance to X(0), the scale, is held.
+  EXPECT_NEAR((ba.pose(1).translation() - ba.pose(0).translation()).norm(), 0.3, 1e-3);
 }
 
 TEST(IncrementalBundleAdjustment, InitializeTwiceThrows)
@@ -143,6 +151,83 @@ TEST(IncrementalBundleAdjustment, NoisyPixelsGiveCentimetreLevelPoses)
   IncrementalBundleAdjustment ba = initialized(scene, 0.3);
   Perturber perturber(17);
 
+  for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+  {
+    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+  }
+  ba.refine(5);
+
+  for (std::size_t k = 0; k < scene.true_poses.size(); ++k)
+  {
+    const double position_error = (ba.pose(k).translation() - scene.true_poses[k].translation()).norm();
+    EXPECT_LT(position_error, 0.03) << "keyframe " << k;
+  }
+}
+
+// ---------------------------------------------------------------- lesson 7.3
+
+// Not a test of your code: shows what the anchors are for. Projection factors
+// alone are unchanged if the whole scene is moved, rotated or scaled, so the
+// linear system has no unique solution and ISAM2 refuses it.
+TEST(Gauge, WithoutAnchorsIsam2CannotSolve)
+{
+  const SyntheticScene scene = makeScene();
+  gtsam::NonlinearFactorGraph graph;
+  gtsam::Values values;
+  values.insert(X(0), scene.true_poses[0]);
+  values.insert(X(1), scene.true_poses[1]);
+  for (const auto & [j, position] : bootstrapGuesses(scene, 0.0)) values.insert(L(j), position);
+  for (const Observation & o : bootstrapObservations(scene))
+  {
+    if (values.exists(L(o.landmark)))
+    {
+      graph.emplace_shared<gtsam::GenericProjectionFactor<gtsam::Pose3, gtsam::Point3, gtsam::Cal3_S2>>(
+        o.pixel, gtsam::noiseModel::Isotropic::Sigma(2, 1.0), X(o.keyframe), L(o.landmark), scene.K);
+    }
+  }
+  gtsam::ISAM2 isam;
+  EXPECT_THROW(isam.update(graph, values), gtsam::IndeterminantLinearSystemException);
+}
+
+// The bootstrap pose of X(1) comes from the essential matrix and is never
+// perfect. Only its DISTANCE to X(0) defines the scale; the rest must stay
+// free so that later keyframes can correct it.
+TEST(Gauge, ImperfectBootstrapPoseIsCorrected)
+{
+  const SyntheticScene scene = makeScene();
+  const gtsam::Pose3 wrong_x1 = wrongBootstrapPose(scene, 0.02, 0.1); // up to ~2 deg rotation, ~10 deg direction
+  ASSERT_GT((wrong_x1.translation() - scene.true_poses[1].translation()).norm(), 0.005); // test setup check
+
+  IncrementalBundleAdjustment ba(scene.K);
+  ba.initialize(scene.true_poses[0], wrong_x1, bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
+  Perturber perturber(17);
+  for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+  {
+    ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+  }
+  ba.refine(5);
+
+  const double baseline = (ba.pose(1).translation() - ba.pose(0).translation()).norm();
+  EXPECT_NEAR(baseline, 0.3, 1e-3) << "the scale (bootstrap baseline length) must be held";
+  EXPECT_TRUE(ba.pose(0).equals(scene.true_poses[0], 1e-6)) << "X(0) must be held";
+  EXPECT_TRUE(ba.pose(1).equals(scene.true_poses[1], 1e-3)) << "X(1) must move to the truth";
+  for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+  {
+    EXPECT_TRUE(ba.pose(k).equals(scene.true_poses[k], 1e-3)) << "keyframe " << k;
+  }
+}
+
+// With noisy pixels too: an imperfect bootstrap must not cost accuracy.
+// Freezing X(1) at a pose only 5.6 mm off makes the error grow to ~19 cm by
+// keyframe 5; with only the scale held, errors match the perfect-bootstrap case (~1.6 cm).
+TEST(Gauge, ImperfectBootstrapDoesNotDistortTheMap)
+{
+  SyntheticScene scene = makeScene();
+  addPixelNoise(scene, 0.5);
+  IncrementalBundleAdjustment ba(scene.K);
+  ba.initialize(scene.true_poses[0], wrongBootstrapPose(scene, 0.02, 0.1), bootstrapGuesses(scene, 0.3),
+                bootstrapObservations(scene));
+  Perturber perturber(17);
   for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
   {
     ba.addKeyframe(k, perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));

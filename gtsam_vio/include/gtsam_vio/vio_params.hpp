@@ -25,7 +25,11 @@ namespace gtsam_vio
     /// @name Noise models
     /// @{
     static constexpr double kPixelSigma = 1.0;        ///< Std of a tracked feature position [px].
-    static constexpr double kAnchorPriorSigma = 1e-6; ///< Std of the gauge-fixing pose priors [rad and map units].
+    static constexpr double kAnchorPriorSigma = 1e-6; ///< Std of the prior fixing the first pose [rad and map units].
+    /// Std of the range factor fixing the bootstrap baseline length (the map's scale) [map units].
+    /// Not 1e-6: ISAM2 leaves sub-threshold corrections unapplied, and a 0.2 mm
+    /// leftover divided by 1e-6 would dominate the graph error (lesson 7.3).
+    static constexpr double kScaleAnchorSigma = 1e-3;
     /// @}
 
     /// @name ISAM2
