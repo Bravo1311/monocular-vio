@@ -26,7 +26,7 @@ using namespace gtsam_vio;
 namespace
 {
 
-  const auto kK = boost::make_shared<gtsam::Cal3_S2>(458.0, 458.0, 0.0, 376.0, 240.0);
+  const auto kK = std::make_shared<gtsam::Cal3_S2>(458.0, 458.0, 0.0, 376.0, 240.0);
 
   /// Camera at (x, 0, 0) looking along +z, turned by `yaw_rad` about the y axis.
   gtsam::Pose3 cameraAt(double x, double yaw_rad = 0.0)

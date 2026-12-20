@@ -72,8 +72,10 @@ out of version control. The dataset location will be configured explicitly.
 
 ## Docker development environment
 
-The C++ backend uses GTSAM 4.2.0, the same version and options as the thesis
-workspace (`gtsam_unstable` enabled, installed to `/usr/local`). It is built
+The C++ backend uses GTSAM 4.3 with the same options as the thesis workspace
+(`gtsam_unstable` enabled, installed to `/usr/local`). Not the thesis' 4.2.0:
+its fixed-lag smoother corrupts its state when landmarks leave the window
+(docs/concepts.md §18). It is built
 inside a Docker image based on `osrf/ros:jazzy-desktop`, the same base as the
 PX4 autonomy image, so the two can later share one GTSAM build.
 

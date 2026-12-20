@@ -16,10 +16,10 @@
  * incremental is how it is fed: each call hands ISAM2 only the new factors and
  * new variables, and ISAM2 updates its existing solution.
  *
- * Simplification for this lesson: landmarks enter the graph only at
- * initialization (those seen by both bootstrap keyframes). Observations of any
- * other landmark are skipped. Adding landmarks later, once two keyframes have
- * seen them, is the job of the LandmarkManager (lesson 8.1).
+ * Landmarks enter the graph at initialization (those seen by both bootstrap
+ * keyframes) and later through addLandmarks(), fed by the LandmarkManager
+ * (lessons 8.1, 8.2). addKeyframe() only uses observations of landmarks that
+ * are already in the graph; the caller sends the others to the LandmarkManager.
  */
 #pragma once
 
@@ -33,8 +33,9 @@
 #include <gtsam/linear/NoiseModel.h>
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
-#include <gtsam_unstable/nonlinear/IncrementalFixedLagSmoother.h>
+#include <gtsam/nonlinear/IncrementalFixedLagSmoother.h>
 
+#include "gtsam_vio/landmark_manager.hpp"
 #include "gtsam_vio/types.hpp"
 #include "gtsam_vio/vio_params.hpp"
 
@@ -112,6 +113,26 @@ namespace gtsam_vio
      */
     std::size_t addKeyframe(std::size_t keyframe, double t, const gtsam::Pose3 & pose_guess,
                             const std::vector<Observation> & observations);
+
+    /**
+     * @brief Adds landmarks created by the LandmarkManager, with their observations.
+     *
+     * For each NewLandmark:
+     * - skipped if L(id) is already in the graph;
+     * - only observations from keyframes still in the window (hasPose) are used:
+     *   a factor on a marginalized pose would reference a key the smoother no
+     *   longer has;
+     * - skipped if fewer than 2 such observations remain: one ray does not fix a
+     *   point (3 unknowns, 2 equations), and ISAM2 would throw;
+     * - otherwise L(id) = position, timestamp t, one projection factor per
+     *   usable observation.
+     * One smoother update for all of them (none if nothing was added).
+     *
+     * @param t Time of the current keyframe [s] (the landmarks were just seen).
+     * @param landmarks Output of LandmarkManager::addKeyframe().
+     * @return Number of landmarks added.
+     */
+    std::size_t addLandmarks(double t, const std::vector<NewLandmark> & landmarks);
 
     /**
      * @brief Runs `iterations` extra ISAM2 updates without new data.

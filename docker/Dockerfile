@@ -1,8 +1,10 @@
-# Development image for monocular-vio: ROS 2 Jazzy + GTSAM 4.2.0 + Python tooling.
+# Development image for monocular-vio: ROS 2 Jazzy + GTSAM 4.3 + Python tooling.
 #
 # Stages:
-#   gtsam  GTSAM 4.2.0 built from source into /usr/local (the same version,
-#          install path and gtsam_unstable option as the thesis workspace).
+#   gtsam  GTSAM 4.3 built from source into /usr/local (same install path and
+#          gtsam_unstable option as the thesis workspace). Not the thesis'
+#          4.2.0: its IncrementalFixedLagSmoother corrupts its state when
+#          landmarks leave the window (docs/concepts.md §18), fixed in 4.3.
 #          Other images, for example px4-ros2-autonomy, can reuse it with
 #          COPY --from=<this image> /usr/local /usr/local.
 #   dev    gtsam + C++ test/binding tools + a Python venv with this repo's
@@ -14,8 +16,8 @@
 ARG ROS_DISTRO=jazzy
 ARG BASE_IMAGE=osrf/ros:${ROS_DISTRO}-desktop
 # One compile job per core can run out of memory; raise on a bigger machine.
-ARG BUILD_JOBS=8
-ARG GTSAM_REF=4.2.0
+ARG BUILD_JOBS=4
+ARG GTSAM_REF=4.3.0
 
 
 # ============================================================================

@@ -11,8 +11,8 @@ services:
       dockerfile: docker/Dockerfile
       target: dev
       args:
-        BUILD_JOBS: ${BUILD_JOBS:-8}
-        GTSAM_REF: ${GTSAM_REF:-4.2.0}
+        BUILD_JOBS: ${BUILD_JOBS:-4}   # 8 parallel GTSAM compile jobs exhausted RAM once
+        GTSAM_REF: ${GTSAM_REF:-4.3.0}
     image: monocular-vio:dev
     container_name: monocular-vio-dev
 

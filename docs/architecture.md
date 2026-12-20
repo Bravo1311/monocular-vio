@@ -18,7 +18,7 @@ thesis workspace (`gnss_fusion_ws`, package `gtsam_fusion`).
                                      keyframe decision
         │ every frame: fast pose            │ per keyframe (~2-3 Hz): KeyframePacket
         │                                   ▼
-        │                 BACKEND (C++, gtsam_vio / vio_core, GTSAM 4.2.0)
+        │                 BACKEND (C++, gtsam_vio / vio_core, GTSAM 4.3)  
         │                       VioCore
         │                         LandmarkManager   landmarks enter the graph after
         │                                           ≥2 keyframes observe them
@@ -100,7 +100,7 @@ monocular-vio/                     (inside px4_ros2_ws/src; colcon finds the pac
 │   │   └── factors/               header-only custom factors
 │   ├── src/                       implementations
 │   └── test/                      GoogleTest unit tests
-├── docker/                        dev image (ROS 2 Jazzy + GTSAM 4.2.0), compose file
+├── docker/                        dev image (ROS 2 Jazzy + GTSAM 4.3), compose file
 └── docs/                          concepts.md, architecture.md
 ```
 

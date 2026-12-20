@@ -301,7 +301,7 @@ venv's Python.
 
 ## 12. Docker and GTSAM
 
-- GTSAM 4.2.0 is built from source in `docker/Dockerfile` (stage `gtsam`) into
+- GTSAM (4.2.0 until lesson 8.2, now 4.3.0, see §18) is built from source in `docker/Dockerfile` (stage `gtsam`) into
   `/usr/local`, as in the thesis workspace. Options: `GTSAM_BUILD_UNSTABLE=ON`
   (for `IncrementalFixedLagSmoother`), `GTSAM_USE_SYSTEM_EIGEN=ON`,
   `GTSAM_WITH_TBB=ON`, `GTSAM_BUILD_WITH_MARCH_NATIVE=OFF`.
@@ -524,3 +524,62 @@ can throw `TriangulationUnderconstrainedException` and
 nonlinear refinement when the DLT point is behind a camera —
 `gtsam::CheiralityException`, which derives only from `std::exception`.
 Catching `std::runtime_error` lets the third one escape; catch `std::exception`.
+
+## 18. GTSAM 4.2.0: IncrementalFixedLagSmoother breaks when landmarks leave the window (→ upgraded to 4.3)
+
+**Symptom.** On a long flight where points leave the view, a few keyframes
+after a batch of landmarks is marginalized, the smoother throws
+`Requested variable 'l212' is not in this VectorValues` — from
+`calculateEstimate()`, and if that is not called, from the next `update()`.
+The smoother's internal state is corrupted; nothing recovers it.
+
+**Where.** `ISAM2::calculateEstimate → updateDelta → optimizeWildfireNode`:
+the Bayes tree still references a landmark that `marginalizeLeaves` removed.
+A full solve (`calculateBestEstimate`) fails too. Not influenced by
+relinearization settings, factor caching, QR vs Cholesky, Dogleg, factor-slot
+reuse or the anchor sigma (all tested). Reported on the GTSAM users list since
+2019 (as recent as 2024), no upstream fix.
+
+**Why the thesis never hit it.** Every thesis variable (X, V, B) belonged to one
+keyframe and left the window together with it. Landmarks live across many
+keyframes and leave the window on their own — the pattern that triggers it.
+
+**Measured** (synthetic sideways flight, 0.5 px noise, 2 s window):
+
+```
+                                    iSAM2 (IFLS)        BatchFixedLagSmoother
+bootstrap landmarks only            crash at kf 21      no crash (runs out of landmarks)
+with landmark creation, 120 kf      crash at kf 84      —
+clean 30-kf flight, last pose       0.56 cm             2.31 cm
+1 % wrong matches, worst pose       0.83 cm             3.03 cm
+10 % wrong matches                  1.01 cm             IndeterminantLinearSystem
+5 fixed-lag tests, total time       0.65 s              2.5 s
+```
+
+The batch smoother avoids the crash but is ~4× less accurate and ~4× slower on
+this problem, so it is not a drop-in fix.
+
+**Fixed in GTSAM 4.3.2** (develop `1d4f164`, tested with a standalone repro
+using only the smoother, identical code for both versions):
+
+```
+                                    GTSAM 4.2.0               GTSAM 4.3.2
+bootstrap landmarks only (5 seeds)  crash at kf 16-31         runs until landmarks really run out (kf 42-45)
+with creation, 150 kf (5 seeds)     final err .162 .160 .485 .586 .424   identical
+```
+
+On 4.2.0 the crash needs landmarks to drain without replacement — on a drone
+that is a blank wall, motion blur, a fast turn or tracking loss, and the
+backend would not recover. The other way around it on 4.2.0 is smart factors
+(landmarks are never variables, so never marginalized; Kimera-VIO's route).
+
+**Debugging lesson.** When a library throws from deep inside, reproduce it
+with the smallest raw use of the library (here: the smoother without our
+class), backtrace with `gdb -ex "catch throw"`, and vary one setting at a time
+before blaming or patching your own code.
+
+**Decision (lesson 8.2): the backend moved to GTSAM 4.3.** The thesis stays on
+4.2.0 (its graph never triggers the bug). Code impact: GTSAM 4.3 uses
+`std::shared_ptr`, so `boost::make_shared` → `std::make_shared` and
+`boost::dynamic_pointer_cast` → `std::dynamic_pointer_cast`; the factor,
+smoother and `Values` APIs we use are unchanged.

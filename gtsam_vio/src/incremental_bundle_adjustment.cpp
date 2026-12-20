@@ -139,6 +139,29 @@ namespace gtsam_vio
     return added;
   }
 
+  std::size_t IncrementalBundleAdjustment::addLandmarks(double t, const std::vector<NewLandmark> & landmarks)
+  {
+    gtsam::NonlinearFactorGraph new_factors;
+    gtsam::Values new_values;
+    gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps;
+    std::size_t added = 0;
+
+    // YOUR IMPLEMENTATION (lesson 8.2)
+    // For each landmark in `landmarks`:
+    // 1. Skip it if hasLandmark(landmark.id).
+    // 2. Keep only its observations whose keyframe is still in the window (hasPose()).
+    // 3. Fewer than 2 left -> skip it.
+    // 4. Otherwise: insert L(id) = position into new_values, give it timestamp t,
+    //    add one ProjectionFactor per kept observation (same as in addKeyframe),
+    //    record the id in landmarks_ and count it.
+    // Finally: if anything was added, call update(new_factors, new_values, new_timestamps).
+    // Return the count.
+    (void)t;
+    (void)landmarks;
+
+    return added;
+  }
+
   void IncrementalBundleAdjustment::refine(std::size_t iterations)
   {
     for (std::size_t i = 0; i < iterations; ++i)
@@ -198,7 +221,7 @@ namespace gtsam_vio
         continue;
       }
       // 2. Only projection factors (not the prior, range factor or marginal priors)
-      const auto projection = boost::dynamic_pointer_cast<ProjectionFactor>(factor);
+      const auto projection = std::dynamic_pointer_cast<ProjectionFactor>(factor);
       if (!projection)
       {
         continue;
