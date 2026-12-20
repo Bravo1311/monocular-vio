@@ -296,3 +296,32 @@ env -u PYTHONPATH -u PYTHONHOME .venv/bin/python examples/keyframe_stats.py \
 
 `env -u PYTHONPATH -u PYTHONHOME` keeps a sourced ROS environment out of the
 venv's Python.
+
+---
+
+## 12. Docker and GTSAM
+
+- GTSAM 4.2.0 is built from source in `docker/Dockerfile` (stage `gtsam`) into
+  `/usr/local`, as in the thesis workspace. Options: `GTSAM_BUILD_UNSTABLE=ON`
+  (for `IncrementalFixedLagSmoother`), `GTSAM_USE_SYSTEM_EIGEN=ON`,
+  `GTSAM_WITH_TBB=ON`, `GTSAM_BUILD_WITH_MARCH_NATIVE=OFF`.
+- **Why system Eigen and no `-march=native`:** GTSAM objects contain Eigen
+  types with alignment requirements. If GTSAM and our code are compiled with
+  different Eigen copies or CPU instruction sets, they can disagree about
+  memory layout and crash at runtime, often far from the real cause.
+- **Version string:** the 4.2.0 release reports `GTSAM_VERSION_STRING "4.2a9"`
+  in `config.h`, but the libraries are `libgtsam.so.4.2.0`, the same as the
+  thesis build. Compare library names, not that string.
+- **The thesis binary can't be reused:** it links Boost 1.74 (Ubuntu 22.04),
+  while this machine and the image use Boost 1.83 (Ubuntu 24.04).
+- **pytest plugins:** the venv uses `--system-site-packages` to see ROS Python
+  packages. ROS's `launch_testing` pytest plugin breaks on pytest 9, so the
+  image sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.
+- **NumPy:** the venv has NumPy 2.5 (locked); ROS's system SciPy and
+  `cv_bridge` expect NumPy 1.x. That's harmless until a ROS node imports them,
+  and has to be resolved when the VIO becomes a ROS 2 node.
+- **One iSAM2 `update()` = one linearization step**, not a full solve. In the
+  build smoke test, a landmark guessed at (1.2, 0.4, 4.0) with truth (1, 0.5, 5)
+  came out at (1.04, 0.48, 4.8) after a single update: closer, not converged.
+  More updates (or `relinearizeSkip`/extra `update()` calls) continue the
+  convergence. Batch Levenberg–Marquardt iterates until converged.

@@ -70,6 +70,38 @@ The local package itself is installed from this checkout.
 Keep virtual environments, editor databases, datasets, and generated outputs
 out of version control. The dataset location will be configured explicitly.
 
+## Docker development environment
+
+The C++ backend uses GTSAM 4.2.0, the same version and options as the thesis
+workspace (`gtsam_unstable` enabled, installed to `/usr/local`). It is built
+inside a Docker image based on `osrf/ros:jazzy-desktop`, the same base as the
+PX4 autonomy image, so the two can later share one GTSAM build.
+
+```bash
+docker compose -f docker/compose.yaml build      # first time ~5 min, then cached
+docker compose -f docker/compose.yaml up -d
+docker compose -f docker/compose.yaml exec dev bash
+# inside the container:
+python -m pytest -q
+python examples/live_vo.py --sequence /data/euroc/MH_01_easy --headless --trajectory /ws/build/run.csv
+```
+
+- The repository is mounted live at `/ws/src/monocular-vio`: edit on the host,
+  run inside. Git stays on the host.
+- EuRoC is mounted read-only at `/data/euroc` (override with `EUROC_DIR`).
+- The C++ backend is the ament package `gtsam_vio`, built with colcon. Output
+  goes to named volumes at `/ws/build`, `/ws/install` and `/ws/log`:
+
+  ```bash
+  cd /ws && colcon build --packages-select gtsam_vio --cmake-args -G Ninja
+  ctest --test-dir /ws/build/gtsam_vio --output-on-failure   # or: colcon test + colcon test-result --verbose
+  ```
+
+- Architecture and component design: `docs/architecture.md`.
+- The container runs as UID/GID 1000 (override with `HOST_UID`/`HOST_GID`), so
+  files it creates in the repo belong to you.
+- For OpenCV windows, allow local X clients once per session: `xhost +local:`.
+
 ## Camera index inspection
 
 From the repository root, run:
