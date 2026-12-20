@@ -3,7 +3,7 @@
 import argparse
 import csv
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from urllib.parse import urlsplit
 
 import cv2
@@ -65,6 +65,48 @@ def trajectory_panel(trajectory, height, width=480):
     return panel
 
 
+def open_phone_capture(url):
+    """Open an FFmpeg-backed phone stream with bounded open/read waits."""
+    return cv2.VideoCapture(
+        url, cv2.CAP_FFMPEG,
+        [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000],
+    )
+
+
+def camera_frames(capture, camera_name, phone_url=None, reconnect_delay_s=1.0):
+    """Yield grayscale camera frames; reconnect phone streams after read errors.
+
+    The third item marks the first successfully decoded frame after reconnect,
+    allowing the caller to reset tracking rather than bridge a long time gap.
+    This generator owns and releases its current VideoCapture.
+    """
+    restarted = False
+    try:
+        while True:
+            ok, bgr = capture.read()
+            if ok and bgr is not None:
+                yield None, cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), restarted
+                restarted = False
+                continue
+
+            if phone_url is None:
+                raise RuntimeError(f"Could not read {camera_name} frame")
+
+            print("Phone stream read failed; reconnecting...", flush=True)
+            capture.release()
+            while True:
+                sleep(reconnect_delay_s)
+                capture = open_phone_capture(phone_url)
+                if capture.isOpened():
+                    print("Phone stream reconnected; restarting VO segment.", flush=True)
+                    restarted = True
+                    break
+                capture.release()
+                print("Phone stream is still unavailable; retrying...", flush=True)
+    finally:
+        capture.release()
+
+
 def main(phone_stream: bool = False):
     description = "Monocular VO using a phone camera streamed over Wi-Fi" if phone_stream else __doc__
     parser = argparse.ArgumentParser(description=description)
@@ -94,7 +136,7 @@ def main(phone_stream: bool = False):
         intrinsics = read_cam0_intrinsics(args.sequence)
         distortion = read_cam0_distortion(args.sequence)
         calibration_label = "EuRoC calibration"
-        frames = ((record.timestamp_ns, load_grayscale(record)) for record in records)
+        frames = ((record.timestamp_ns, load_grayscale(record), False) for record in records)
     else:
         if phone_stream:
             try:
@@ -104,10 +146,7 @@ def main(phone_stream: bool = False):
                 valid_url = False
             if not valid_url:
                 parser.error("Provide an HTTP/MJPEG or RTSP video stream URL.")
-            capture = cv2.VideoCapture(
-                args.url, cv2.CAP_FFMPEG,
-                [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000],
-            )
+            capture = open_phone_capture(args.url)
         else:
             capture = cv2.VideoCapture(args.camera)
         if not capture.isOpened():
@@ -118,14 +157,12 @@ def main(phone_stream: bool = False):
             )
             parser.exit(1, message + "\n")
 
-        def camera_frames():
-            while True:
-                ok, bgr = capture.read()
-                if not ok or bgr is None:
-                    raise RuntimeError(f"Could not read {camera_name} frame")
-                yield None, cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-
-        frames = camera_frames()
+        frames = camera_frames(
+            capture, camera_name,
+            phone_url=args.url if phone_stream else None,
+        )
+        # The generator owns reconnects; retain this initial handle as a
+        # fallback so it is released even if iteration never starts.
         intrinsics = None
 
     tracker = FeatureTracker(max_corners=args.max_corners)
@@ -148,7 +185,19 @@ def main(phone_stream: bool = False):
         if not args.headless:
             cv2.namedWindow(window, cv2.WINDOW_NORMAL)
 
-        for index, (timestamp, raw) in enumerate(frames):
+        for index, (timestamp, raw, source_restarted) in enumerate(frames):
+            if source_restarted:
+                if raw.shape != (intrinsics.height, intrinsics.width):
+                    intrinsics, distortion, calibration_label = webcam_calibration(
+                        raw, args.calibration, camera_name
+                    )
+                    print(calibration_label, flush=True)
+                tracker = FeatureTracker(max_corners=args.max_corners)
+                vo = None
+                vo_segment = 0
+                trajectory.clear()
+                segment += 1
+                previous_status = None
             if intrinsics is None:
                 intrinsics, distortion, calibration_label = webcam_calibration(raw, args.calibration, camera_name)
                 print(calibration_label, flush=True)
@@ -210,6 +259,9 @@ def main(phone_stream: bool = False):
             stream.close()
         if capture is not None:
             capture.release()
+        close_frames = getattr(frames, "close", None)
+        if close_frames is not None:
+            close_frames()
         if not args.headless:
             cv2.destroyAllWindows()
     print(f"Processed {processed} frames, {tracking_count} estimated poses, "
