@@ -32,6 +32,17 @@ namespace gtsam_vio
     static constexpr double kScaleAnchorSigma = 1e-3;
     /// @}
 
+    /// @name Outliers (lesson 7.5)
+    /// @{
+    /// Huber threshold [in standard deviations]: residuals beyond kHuberK * sigma
+    /// get linear instead of quadratic cost. 1.345 = 95 % efficiency on Gaussian
+    /// noise; the same constant as the thesis (FusionConstants::kHuberK).
+    static constexpr double kHuberK = 1.345;
+    /// A projection whose pixel error exceeds this is an outlier [px]:
+    /// sqrt(5.991) * kPixelSigma, the chi-square 95 % bound for 2 DOF (ORB-SLAM's test).
+    static constexpr double kOutlierThresholdPx = 2.448;
+    /// @}
+
     /// @name ISAM2 / fixed-lag smoother
     /// @{
     /// Fixed-lag window [s]: variables last touched longer ago are marginalized.

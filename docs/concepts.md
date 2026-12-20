@@ -442,3 +442,49 @@ verified by `FixedLag.AccuracyHoldsAfterTheAnchorsAreMarginalized`.
 does not compile (a wall of `GenericValue` / `CwiseBinaryOp` errors): `a + b`
 is an unevaluated *expression*, not a `Point3`. Wrap it:
 `values.insert(key, gtsam::Point3(a + b))`.
+
+## 16. Outliers and robust losses: bounding how hard one factor can pull
+
+A Gaussian noise model costs ½(r/σ)². Its **pull** on the solution (the
+gradient) grows linearly with the residual: a 50 px wrong match pulls 50× as
+hard as a 1 px inlier, and contributes 2500× the cost. One bad match can
+dominate hundreds of good ones.
+
+A robust M-estimator changes the cost beyond a threshold k (in sigmas). It is
+easiest to read as a **weight** on each factor, recomputed at every iteration:
+
+| Loss | Cost for large r | Weight w(r) | Pull of a 50 px outlier (k = 1.345) |
+|---|---|---|---|
+| Gaussian | r²/2 | 1 | 50 |
+| Huber | k·\|r\| − k²/2 | 1 if \|r\| ≤ k, else k/\|r\| | **1.345** (capped) |
+| Cauchy | (k²/2)·log(1 + (r/k)²) | 1 / (1 + (r/k)²) | ~0.07 (fades away) |
+
+In GTSAM: `noiseModel::Robust::Create(mEstimator::Huber::Create(k), gaussian)`.
+The factor's `unwhitenedError()` is still the raw pixel error; only the cost
+and the weight change.
+
+**Measured** (30-keyframe flight, 0.5 px noise, wrong matches moved 20-80 px,
+worst pose error in the window after the flight):
+
+```
+                 0 %      1 %      5 %      10 %     20 %
+Gaussian        0.8 cm   THROWS   THROWS   THROWS   THROWS
+Huber 1.345     0.8 cm   0.8 cm   1.1 cm   1.0 cm   THROWS
+Cauchy 2.45     0.8 cm   0.8 cm   0.8 cm   0.8 cm   1.0 cm
+```
+
+**Why Gaussian throws instead of just being inaccurate.** iSAM2 takes
+undamped Gauss-Newton steps. One 50 px residual produced a step that pushed a
+landmark *behind* all the cameras that see it (GTSAM: `CheiralityException:
+Landmark l53 moved behind camera x0..x4`). Behind the camera a projection is
+undefined, so the factor returns zero Jacobians; the landmark is then
+unconstrained and the linear system is singular → `IndeterminantLinearSystemException`.
+
+**Huber vs Cauchy.** Cauchy survives more outliers because a wrong match's
+weight goes to ~0, but the same property lets it ignore *good* measurements
+when the estimate is far off (bad initial guess), and its cost is not convex.
+Huber is convex and safe, but every outlier keeps a small, constant pull —
+enough to break at ~20 %. The standard recipe (ORB-SLAM, Kimera): **robust
+loss to survive, then detect and remove** factors whose error exceeds a
+chi-square bound (2 DOF, 95 %: 5.991 → √5.991·σ = 2.45 px), then optimize
+again without them.

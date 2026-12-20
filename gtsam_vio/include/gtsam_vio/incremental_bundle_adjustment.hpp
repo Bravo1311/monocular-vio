@@ -139,6 +139,18 @@ namespace gtsam_vio
     /// Number of landmarks in the window.
     std::size_t numLandmarks() const { return landmarks_.size(); }
 
+    /**
+     * @brief Projection factors in the window whose pixel error exceeds a threshold.
+     *
+     * Evaluates every projection factor at the current estimate and returns the
+     * observation it encodes (keyframe, landmark, measured pixel) if the
+     * reprojection error |project(X, L) - measured| is above `threshold_px`.
+     * Lesson 7.5; lesson 8 removes them from the graph.
+     *
+     * @param threshold_px Pixel error above which a factor is an outlier [px].
+     */
+    std::vector<Observation> findOutliers(double threshold_px = VioConstants::kOutlierThresholdPx) const;
+
     /// Total graph error 0.5 * sum((residual / sigma)^2) at the current estimate.
     double error() const;
 
@@ -154,7 +166,7 @@ namespace gtsam_vio
 
     gtsam::IncrementalFixedLagSmoother smoother_; ///< ISAM2 + fixed-lag marginalization; owns graph and estimate.
     gtsam::Cal3_S2::shared_ptr K_;       ///< Calibration shared by all projection factors.
-    gtsam::SharedNoiseModel pixel_noise_; ///< Isotropic VioConstants::kPixelSigma, 2D.
+    gtsam::SharedNoiseModel pixel_noise_; ///< 2D, kPixelSigma, Huber-robust with kHuberK (lesson 7.5).
     gtsam::SharedNoiseModel anchor_noise_; ///< Isotropic VioConstants::kAnchorPriorSigma, 6D.
     gtsam::SharedNoiseModel scale_noise_;  ///< Isotropic VioConstants::kScaleAnchorSigma, 1D.
     std::set<std::size_t> landmarks_;    ///< Landmark indices that have an L(j) in the window.

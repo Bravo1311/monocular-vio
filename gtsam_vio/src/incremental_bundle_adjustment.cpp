@@ -37,7 +37,8 @@ namespace gtsam_vio
   IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K, double lag_s)
       : smoother_(lag_s, makeIsam2Params()),
         K_(std::move(K)),
-        pixel_noise_(gtsam::noiseModel::Isotropic::Sigma(2, VioConstants::kPixelSigma)),
+        pixel_noise_(gtsam::noiseModel::Robust::Create(
+            gtsam::noiseModel::mEstimator::Huber::Create(VioConstants::kHuberK), gtsam::noiseModel::Isotropic::Sigma(2, VioConstants::kPixelSigma))),
         anchor_noise_(gtsam::noiseModel::Isotropic::Sigma(6, VioConstants::kAnchorPriorSigma)),
         scale_noise_(gtsam::noiseModel::Isotropic::Sigma(1, VioConstants::kScaleAnchorSigma))
   {
@@ -146,13 +147,13 @@ namespace gtsam_vio
     }
   }
 
-  void IncrementalBundleAdjustment::update(const gtsam::NonlinearFactorGraph & new_factors,
-                                           const gtsam::Values & new_values,
-                                           const gtsam::FixedLagSmoother::KeyTimestampMap & new_timestamps)
+  void IncrementalBundleAdjustment::update(const gtsam::NonlinearFactorGraph &new_factors,
+                                           const gtsam::Values &new_values,
+                                           const gtsam::FixedLagSmoother::KeyTimestampMap &new_timestamps)
   {
     smoother_.update(new_factors, new_values, new_timestamps);
     // Marginalized landmarks are gone: later observations of them must be skipped.
-    const gtsam::Values & in_window = smoother_.getLinearizationPoint();
+    const gtsam::Values &in_window = smoother_.getLinearizationPoint();
     for (auto it = landmarks_.begin(); it != landmarks_.end();)
     {
       it = in_window.exists(L(*it)) ? std::next(it) : landmarks_.erase(it);
@@ -184,9 +185,43 @@ namespace gtsam_vio
     return smoother_.calculateEstimate<gtsam::Point3>(L(landmark));
   }
 
-  double IncrementalBundleAdjustment::error() const
+  std::vector<Observation> IncrementalBundleAdjustment::findOutliers(double threshold_px) const
   {
-    return smoother_.getFactors().error(smoother_.calculateEstimate());
+    std::vector<Observation> outliers;
+    const gtsam::Values estimate = smoother_.calculateEstimate();
+
+    for (const auto &factor : smoother_.getFactors())
+    {
+      // 1. Empty slot left by marginalization
+      if (!factor)
+      {
+        continue;
+      }
+      // 2. Only projection factors (not the prior, range factor or marginal priors)
+      const auto projection = boost::dynamic_pointer_cast<ProjectionFactor>(factor);
+      if (!projection)
+      {
+        continue;
+      }
+      // 3. Raw pixel error at the current estimate (no sigma, no Huber)
+      const double pixel_error = projection->unwhitenedError(estimate).norm();
+      // 4. Outlier: report the observation this factor encodes
+      if (pixel_error > threshold_px)
+      {
+        outliers.push_back({
+          gtsam::Symbol(projection->key1()).index(), // keyframe k of X(k)
+                            gtsam::Symbol(projection->key2()).index(), // landmark j of L(j)
+                            projection->measured()                  // the measured pixel
+      });
+    }
   }
+
+  return outliers;
+}
+
+double IncrementalBundleAdjustment::error() const
+{
+  return smoother_.getFactors().error(smoother_.calculateEstimate());
+}
 
 } // namespace gtsam_vio

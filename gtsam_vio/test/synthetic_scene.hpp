@@ -12,6 +12,8 @@
 #pragma once
 
 #include <map>
+#include <set>
+#include <utility>
 #include <random>
 #include <vector>
 
@@ -180,6 +182,31 @@ namespace gtsam_vio::testing
       guesses[j] = scene.true_landmarks[j] + perturber.jitter(size);
     }
     return guesses;
+  }
+
+  /**
+   * @brief Turns a fraction of the observations of keyframes >= 2 into wrong matches.
+   *
+   * The pixel is moved 20-80 px in a random direction, as when the tracker
+   * locks onto a similar-looking corner nearby. Bootstrap observations stay
+   * clean (the frontend's essential-matrix RANSAC already filtered them).
+   *
+   * @return The (keyframe, landmark) pairs that were corrupted.
+   */
+  inline std::set<std::pair<std::size_t, std::size_t>> addWrongMatches(SyntheticScene & scene, double fraction,
+                                                                       unsigned seed = 99)
+  {
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> unit(0.0, 1.0), size(20.0, 80.0), angle(0.0, 2.0 * M_PI);
+    std::set<std::pair<std::size_t, std::size_t>> corrupted;
+    for (Observation & observation : scene.observations)
+    {
+      if (observation.keyframe < 2 || unit(rng) >= fraction) continue;
+      const double length = size(rng), direction = angle(rng);
+      observation.pixel += gtsam::Point2(length * std::cos(direction), length * std::sin(direction));
+      corrupted.emplace(observation.keyframe, observation.landmark);
+    }
+    return corrupted;
   }
 
   /// Adds Gaussian pixel noise with standard deviation `sigma` [px] to every observation.

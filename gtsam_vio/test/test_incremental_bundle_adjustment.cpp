@@ -20,6 +20,10 @@
  *   marginalized and the window stays ~10 poses; landmarks stay while they are
  *   seen and leave once unseen for longer than the window; accuracy holds after
  *   the gauge-fixing keyframes 0 and 1 have been marginalized.
+ * - Lesson 7.5 (outliers): with Huber pixel noise, 1 % and 10 % wrong matches
+ *   (20-80 px) leave the window at centimetre level (with a plain Gaussian, 1 %
+ *   already throws: a landmark is pushed behind the cameras); findOutliers()
+ *   flags the wrong matches in the window and nothing on clean data.
  * - Lesson 7.3 (gauge): exactly 7 DOF are fixed. An imperfect bootstrap pose
  *   for X(1) gets corrected (only its distance to X(0) is held), and the map
  *   is as accurate as with a perfect bootstrap. Without any anchor, ISAM2
@@ -351,4 +355,79 @@ TEST(FixedLag, AccuracyHoldsAfterTheAnchorsAreMarginalized)
     const double position_error = (ba.pose(k).translation() - scene.true_poses[k].translation()).norm();
     EXPECT_LT(position_error, 0.03) << "keyframe " << k;
   }
+}
+
+// ---------------------------------------------------------------- lesson 7.5
+
+namespace
+{
+
+  /// Worst position error over the poses still in the window [map units].
+  double worstPoseError(const IncrementalBundleAdjustment & ba, const SyntheticScene & scene)
+  {
+    double worst = 0.0;
+    for (std::size_t k = 0; k < scene.true_poses.size(); ++k)
+    {
+      if (ba.hasPose(k)) worst = std::max(worst, (ba.pose(k).translation() - scene.true_poses[k].translation()).norm());
+    }
+    return worst;
+  }
+
+} // namespace
+
+// One wrong match in a hundred. With a Gaussian pixel model this throws
+// IndeterminantLinearSystemException at keyframe 4: one 50 px residual drives a
+// Gauss-Newton step that pushes landmark 53 behind the cameras.
+TEST(Robust, OnePercentWrongMatchesDoNotBreakTheSmoother)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  addWrongMatches(scene, 0.01);
+  IncrementalBundleAdjustment ba = fly(scene);
+  ba.refine(3);
+  EXPECT_LT(worstPoseError(ba, scene), 0.03);
+}
+
+// One in ten: Huber keeps the window at the accuracy of clean data (~1 cm).
+TEST(Robust, TenPercentWrongMatchesStayCentimetreLevel)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  addWrongMatches(scene, 0.10);
+  IncrementalBundleAdjustment ba = fly(scene);
+  ba.refine(3);
+  EXPECT_LT(worstPoseError(ba, scene), 0.03);
+}
+
+TEST(Robust, FindOutliersIsEmptyOnCleanData)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5); // 0.5 px noise is far below the 2.45 px threshold
+  IncrementalBundleAdjustment ba = fly(scene);
+  ba.refine(3);
+  EXPECT_TRUE(ba.findOutliers().empty());
+}
+
+// Every wrong match still in the window must be flagged, and (almost) nothing else.
+TEST(Robust, FindOutliersFlagsTheWrongMatches)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  const auto corrupted = addWrongMatches(scene, 0.05);
+  IncrementalBundleAdjustment ba = fly(scene);
+  ba.refine(3);
+
+  // The wrong matches whose factor is still in the window.
+  std::size_t expected = 0;
+  for (const auto & [k, j] : corrupted) expected += (ba.hasPose(k) && ba.hasLandmark(j)) ? 1 : 0;
+  ASSERT_GT(expected, 20u);
+
+  std::size_t correct = 0;
+  const std::vector<Observation> flagged = ba.findOutliers();
+  for (const Observation & o : flagged)
+  {
+    correct += corrupted.count({o.keyframe, o.landmark});
+  }
+  EXPECT_GE(correct, expected * 95 / 100) << "flagged " << correct << " of " << expected << " wrong matches";
+  EXPECT_LE(flagged.size() - correct, flagged.size() * 5 / 100) << flagged.size() - correct << " false alarms";
 }
