@@ -106,12 +106,6 @@ namespace gtsam_vio
     gtsam::Values new_values;
     gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps;
 
-    // YOUR IMPLEMENTATION (lesson 7.4)
-    // - X(keyframe) gets timestamp t;
-    // - every landmark this keyframe observes gets its timestamp REFRESHED to t
-    //   (a key that is already in the smoother may appear in new_timestamps:
-    //   that moves its timestamp forward without re-inserting the variable).
-
     // 1. Factors only for landmarks ISAM2 already knows
     std::size_t added = 0;
     for (const Observation &obs : observations)
@@ -139,25 +133,39 @@ namespace gtsam_vio
     return added;
   }
 
-  std::size_t IncrementalBundleAdjustment::addLandmarks(double t, const std::vector<NewLandmark> & landmarks)
+  std::size_t IncrementalBundleAdjustment::addLandmarks(double t, const std::vector<NewLandmark> &landmarks)
   {
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
     gtsam::FixedLagSmoother::KeyTimestampMap new_timestamps;
     std::size_t added = 0;
 
-    // YOUR IMPLEMENTATION (lesson 8.2)
-    // For each landmark in `landmarks`:
-    // 1. Skip it if hasLandmark(landmark.id).
-    // 2. Keep only its observations whose keyframe is still in the window (hasPose()).
-    // 3. Fewer than 2 left -> skip it.
-    // 4. Otherwise: insert L(id) = position into new_values, give it timestamp t,
-    //    add one ProjectionFactor per kept observation (same as in addKeyframe),
-    //    record the id in landmarks_ and count it.
-    // Finally: if anything was added, call update(new_factors, new_values, new_timestamps).
-    // Return the count.
-    (void)t;
-    (void)landmarks;
+    for (const NewLandmark &landmark : landmarks)
+    {
+      if (hasLandmark(landmark.id))
+        continue;
+
+      std::vector<Observation> usable;
+      for (const Observation &obs : landmark.observations)
+      {
+        if (hasPose(obs.keyframe))
+          usable.push_back(obs);
+      }
+      if (usable.size() < 2)
+        continue;
+      new_values.insert(L(landmark.id), landmark.position);
+      new_timestamps[L(landmark.id)] = t;
+      for (const Observation &obs : usable)
+      {
+        new_factors.emplace_shared<ProjectionFactor>(
+            obs.pixel, pixel_noise_, X(obs.keyframe), L(obs.landmark),
+            K_);
+      }
+      landmarks_.insert(landmark.id);
+      ++added;
+    }
+    if (added > 0)
+      update(new_factors, new_values, new_timestamps);
 
     return added;
   }
@@ -232,19 +240,19 @@ namespace gtsam_vio
       if (pixel_error > threshold_px)
       {
         outliers.push_back({
-          gtsam::Symbol(projection->key1()).index(), // keyframe k of X(k)
-                            gtsam::Symbol(projection->key2()).index(), // landmark j of L(j)
-                            projection->measured()                  // the measured pixel
-      });
+            gtsam::Symbol(projection->key1()).index(), // keyframe k of X(k)
+            gtsam::Symbol(projection->key2()).index(), // landmark j of L(j)
+            projection->measured()                     // the measured pixel
+        });
+      }
     }
+
+    return outliers;
   }
 
-  return outliers;
-}
-
-double IncrementalBundleAdjustment::error() const
-{
-  return smoother_.getFactors().error(smoother_.calculateEstimate());
-}
+  double IncrementalBundleAdjustment::error() const
+  {
+    return smoother_.getFactors().error(smoother_.calculateEstimate());
+  }
 
 } // namespace gtsam_vio

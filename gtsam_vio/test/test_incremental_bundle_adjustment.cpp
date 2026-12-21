@@ -24,6 +24,11 @@
  *   (20-80 px) leave the window at centimetre level (with a plain Gaussian, 1 %
  *   already throws: a landmark is pushed behind the cameras); findOutliers()
  *   flags the wrong matches in the window and nothing on clean data.
+ * - Lesson 8.2 (new landmarks): addLandmarks() skips known landmarks and
+ *   landmarks with fewer than 2 views in the window; on a 60-keyframe traverse
+ *   where every bootstrap landmark leaves the view, the bootstrap landmarks
+ *   alone run out, while LandmarkManager + addLandmarks keep the flight going
+ *   (exact pixels: < 1 cm; 0.5 px noise: drift < 1 % of the distance).
  * - Lesson 7.3 (gauge): exactly 7 DOF are fixed. An imperfect bootstrap pose
  *   for X(1) gets corrected (only its distance to X(0) is held), and the map
  *   is as accurate as with a perfect bootstrap. Without any anchor, ISAM2
@@ -430,4 +435,224 @@ TEST(Robust, FindOutliersFlagsTheWrongMatches)
   }
   EXPECT_GE(correct, expected * 95 / 100) << "flagged " << correct << " of " << expected << " wrong matches";
   EXPECT_LE(flagged.size() - correct, flagged.size() * 5 / 100) << flagged.size() - correct << " false alarms";
+}
+
+// ---------------------------------------------------------------- lesson 8.2
+
+namespace
+{
+
+  /// Initializes `ba` on keyframes 0 and 1 of `scene` (true poses, landmark guesses 0.3 off).
+  void bootstrap(IncrementalBundleAdjustment & ba, const SyntheticScene & scene)
+  {
+    ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), scene.true_poses[1],
+                  bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
+  }
+
+  /// Result of a traverse flight.
+  struct Traverse
+  {
+    std::size_t completed{0}; ///< Keyframes processed before the flight ended.
+    std::size_t created{0};   ///< Landmarks added after the bootstrap.
+  };
+
+  /**
+   * @brief Flies the per-keyframe pipeline the VioCore will run (lesson 8.3):
+   *
+   *   1. split the keyframe's observations into known landmarks / other tracks;
+   *   2. addKeyframe() with the known ones (pose guess = last estimate moved by
+   *      the true motion, a little off, like the frontend's PnP);
+   *   3. the other tracks go to the LandmarkManager, with the optimized pose;
+   *   4. addLandmarks() with whatever it hands back.
+   *
+   * Stops at the first exception (e.g. too few known landmarks) and reports how
+   * far it got. `create = false` skips steps 3-4 (bootstrap landmarks only).
+   */
+  Traverse flyTraverse(IncrementalBundleAdjustment & ba, const SyntheticScene & scene, bool create)
+  {
+    LandmarkManager manager(scene.K);
+    Traverse result;
+    bootstrap(ba, scene);
+    for (std::size_t k : {std::size_t{0}, std::size_t{1}})
+    {
+      std::vector<Observation> tracks;
+      for (const Observation & o : observationsOf(scene, k))
+      {
+        if (!ba.hasLandmark(o.landmark)) tracks.push_back(o);
+      }
+      if (create) result.created += ba.addLandmarks(keyframeTime(k), manager.addKeyframe(k, ba.pose(k), tracks));
+    }
+    result.completed = 2;
+
+    Perturber perturber(17);
+    for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+    {
+      std::vector<Observation> known, tracks;
+      for (const Observation & o : observationsOf(scene, k))
+      {
+        (ba.hasLandmark(o.landmark) ? known : tracks).push_back(o);
+      }
+      const gtsam::Pose3 motion = scene.true_poses[k - 1].between(scene.true_poses[k]);
+      const gtsam::Pose3 guess = perturber.pose(ba.pose(k - 1) * motion, 0.01, 0.02);
+      try
+      {
+        ba.addKeyframe(k, keyframeTime(k), guess, known);
+        if (create) result.created += ba.addLandmarks(keyframeTime(k), manager.addKeyframe(k, ba.pose(k), tracks));
+      }
+      catch (const std::runtime_error &)
+      {
+        return result;
+      }
+      result.completed = k + 1;
+    }
+    return result;
+  }
+
+  /// A landmark of the traverse scene seen by keyframes 1 and 2 but not by both bootstrap keyframes.
+  std::size_t newTrackOfKeyframes1And2(const SyntheticScene & scene)
+  {
+    const std::vector<std::size_t> bootstrap = bootstrapLandmarks(scene);
+    const std::set<std::size_t> in_graph(bootstrap.begin(), bootstrap.end());
+    std::set<std::size_t> seen_by_1;
+    for (const Observation & o : observationsOf(scene, 1)) seen_by_1.insert(o.landmark);
+    for (const Observation & o : observationsOf(scene, 2))
+    {
+      if (seen_by_1.count(o.landmark) && !in_graph.count(o.landmark)) return o.landmark;
+    }
+    throw std::logic_error("test scene has no new track in keyframes 1 and 2");
+  }
+
+  /// The NewLandmark the LandmarkManager would produce for `j`: true position, views of keyframes `ks`.
+  NewLandmark newLandmark(const SyntheticScene & scene, std::size_t j, const std::vector<std::size_t> & ks)
+  {
+    NewLandmark landmark{j, scene.true_landmarks[j], {}};
+    for (std::size_t k : ks)
+    {
+      for (const Observation & o : observationsOf(scene, k))
+      {
+        if (o.landmark == j) landmark.observations.push_back(o);
+      }
+    }
+    return landmark;
+  }
+
+  /// Keyframe 2 added with its exact pose and its observations of known landmarks.
+  void addKeyframe2(IncrementalBundleAdjustment & ba, const SyntheticScene & scene)
+  {
+    std::vector<Observation> known;
+    for (const Observation & o : observationsOf(scene, 2))
+    {
+      if (ba.hasLandmark(o.landmark)) known.push_back(o);
+    }
+    ba.addKeyframe(2, keyframeTime(2), scene.true_poses[2], known);
+  }
+
+} // namespace
+
+TEST(AddLandmarks, AddsANewLandmarkWithItsViews)
+{
+  const SyntheticScene scene = makeTraverseScene();
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  bootstrap(ba, scene);
+  addKeyframe2(ba, scene);
+  const std::size_t j = newTrackOfKeyframes1And2(scene);
+  ASSERT_FALSE(ba.hasLandmark(j));
+
+  EXPECT_EQ(ba.addLandmarks(keyframeTime(2), {newLandmark(scene, j, {1, 2})}), 1u);
+  EXPECT_TRUE(ba.hasLandmark(j));
+  ba.refine(3);
+  EXPECT_LT((ba.landmark(j) - scene.true_landmarks[j]).norm(), 1e-3);
+}
+
+TEST(AddLandmarks, SkipsLandmarksAlreadyInTheGraph)
+{
+  const SyntheticScene scene = makeTraverseScene();
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  bootstrap(ba, scene);
+  const std::size_t known = bootstrapLandmarks(scene).front();
+  const std::size_t before = ba.numLandmarks();
+
+  // Adding L(known) again would insert a key twice: the smoother would throw.
+  EXPECT_EQ(ba.addLandmarks(keyframeTime(1), {newLandmark(scene, known, {0, 1})}), 0u);
+  EXPECT_EQ(ba.numLandmarks(), before);
+}
+
+// The track's other view is from keyframe 7, which is not in the graph (it
+// could be a marginalized one): only 1 usable view, so the point is undetermined.
+TEST(AddLandmarks, NeedsTwoViewsInTheWindow)
+{
+  const SyntheticScene scene = makeTraverseScene();
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  bootstrap(ba, scene);
+  addKeyframe2(ba, scene);
+  const std::size_t j = newTrackOfKeyframes1And2(scene);
+
+  NewLandmark landmark = newLandmark(scene, j, {2});
+  Observation from_outside = landmark.observations.front();
+  from_outside.keyframe = 7;
+  landmark.observations.push_back(from_outside);
+
+  EXPECT_EQ(ba.addLandmarks(keyframeTime(2), {landmark}), 0u);
+  EXPECT_FALSE(ba.hasLandmark(j));
+  EXPECT_EQ(ba.addLandmarks(keyframeTime(2), {}), 0u); // nothing to add: no update, no error
+}
+
+TEST(Traverse, SceneIsUsable)
+{
+  // Sanity check of the test scene: every bootstrap landmark is out of view by the end.
+  const SyntheticScene scene = makeTraverseScene();
+  const std::vector<std::size_t> bootstrap = bootstrapLandmarks(scene);
+  const std::set<std::size_t> start(bootstrap.begin(), bootstrap.end());
+  for (const Observation & o : observationsOf(scene, 59))
+  {
+    ASSERT_EQ(start.count(o.landmark), 0u) << "bootstrap landmark " << o.landmark << " still visible";
+  }
+}
+
+// Without new landmarks, keyframes eventually see too few known points and
+// addKeyframe() refuses: the flight ends around keyframe 45 of 60.
+TEST(Traverse, BootstrapLandmarksAloneRunOut)
+{
+  SyntheticScene scene = makeTraverseScene();
+  addPixelNoise(scene, 0.5);
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  const Traverse result = flyTraverse(ba, scene, false);
+  EXPECT_LT(result.completed, 55u);
+  EXPECT_EQ(result.created, 0u);
+}
+
+TEST(Traverse, NewLandmarksKeepTheFlightGoing)
+{
+  const SyntheticScene scene = makeTraverseScene();
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  const Traverse result = flyTraverse(ba, scene, true);
+
+  ASSERT_EQ(result.completed, 60u);
+  EXPECT_GT(result.created, 150u);
+  EXPECT_GT(ba.numLandmarks(), 100u);
+  for (std::size_t k = 0; k < 60; ++k)
+  {
+    if (!ba.hasPose(k)) continue;
+    EXPECT_LT((ba.pose(k).translation() - scene.true_poses[k].translation()).norm(), 0.01) << "keyframe " << k;
+  }
+}
+
+// With 0.5 px noise the map slowly drifts (monocular VO has no absolute
+// reference once the anchors are marginalized), but by less than 1 % of the
+// 15 units flown.
+TEST(Traverse, DriftStaysBelowOnePercent)
+{
+  SyntheticScene scene = makeTraverseScene();
+  addPixelNoise(scene, 0.5);
+  IncrementalBundleAdjustment ba(scene.K, 2.0);
+  const Traverse result = flyTraverse(ba, scene, true);
+
+  ASSERT_EQ(result.completed, 60u);
+  const double distance = (scene.true_poses[59].translation() - scene.true_poses[0].translation()).norm();
+  for (std::size_t k = 0; k < 60; ++k)
+  {
+    if (!ba.hasPose(k)) continue;
+    EXPECT_LT((ba.pose(k).translation() - scene.true_poses[k].translation()).norm(), 0.01 * distance)
+      << "keyframe " << k;
+  }
 }

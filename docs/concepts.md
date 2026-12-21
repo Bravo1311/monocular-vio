@@ -583,3 +583,26 @@ before blaming or patching your own code.
 `std::shared_ptr`, so `boost::make_shared` → `std::make_shared` and
 `boost::dynamic_pointer_cast` → `std::dynamic_pointer_cast`; the factor,
 smoother and `Values` APIs we use are unchanged.
+
+## 19. The per-keyframe pipeline: known landmarks first, new ones second
+
+Every keyframe goes through the backend in this order (lesson 8.2; it becomes
+`VioCore::addKeyframe` in 8.3):
+
+```
+observations of keyframe k
+   ├── tracks that ARE landmarks ──► addKeyframe(k, t, pose_guess, known)   → X(k) optimized
+   └── tracks that are NOT ────────► LandmarkManager::addKeyframe(k, pose(k), tracks)
+                                         └── tracks with ≥ 1.5° parallax, triangulated ──► addLandmarks(t, new)
+```
+
+- **Known first:** the new pose is fixed by points the graph already trusts;
+  only then is it good enough to triangulate new points from.
+- **Triangulate with `pose(k)`**, the optimized pose, not the PnP guess.
+- **Only views still in the window** become factors: a factor on a marginalized
+  pose would reference a key the smoother no longer has. Fewer than 2 such views
+  → the point is undetermined (3 unknowns, 2 equations) → skip it.
+- Measured on the 60-keyframe traverse (every bootstrap landmark leaves the
+  view): bootstrap landmarks only → `addKeyframe` runs out of known points around
+  keyframe 45; with creation → all 60 keyframes, ~190 landmarks in the window,
+  ~240 created, drift 7.7 cm over 15 units (0.5 %) with 0.5 px noise.
