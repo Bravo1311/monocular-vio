@@ -29,6 +29,10 @@
  *   where every bootstrap landmark leaves the view, the bootstrap landmarks
  *   alone run out, while LandmarkManager + addLandmarks keep the flight going
  *   (exact pixels: < 1 cm; 0.5 px noise: drift < 1 % of the distance).
+ * - Lesson 8.3b (outlier gate): removeOutliersOf(k) right after addPose(k)
+ *   removes nothing on clean data, only touches keyframe k, removes mostly
+ *   wrong matches (and nearly all of them), and keeps 20-30 % wrong matches at ~1 cm where Huber
+ *   alone crashes or drifts.
  * - Lesson 7.3 (gauge): exactly 7 DOF are fixed. An imperfect bootstrap pose
  *   for X(1) gets corrected (only its distance to X(0) is held), and the map
  *   is as accurate as with a perfect bootstrap. Without any anchor, ISAM2
@@ -655,4 +659,103 @@ TEST(Traverse, DriftStaysBelowOnePercent)
     EXPECT_LT((ba.pose(k).translation() - scene.true_poses[k].translation()).norm(), 0.01 * distance)
       << "keyframe " << k;
   }
+}
+
+// ---------------------------------------------------------------- lesson 8.3b
+
+namespace
+{
+
+  /// Result of a flight with the outlier gate.
+  struct GatedFlight
+  {
+    double worst_error{-1.0};         ///< Worst pose error in the window [map units]; -1 if it threw.
+    std::vector<Observation> removed; ///< Every observation the gate removed.
+  };
+
+  /// The 30-keyframe flight, with removeOutliersOf(k) right after each addPose(k).
+  GatedFlight flyGated(const SyntheticScene & scene)
+  {
+    GatedFlight result;
+    IncrementalBundleAdjustment ba(scene.K, 2.0);
+    ba.initialize(keyframeTime(0), scene.true_poses[0], keyframeTime(1), scene.true_poses[1],
+                  bootstrapGuesses(scene, 0.3), bootstrapObservations(scene));
+    Perturber perturber(17);
+    try
+    {
+      for (std::size_t k = 2; k < scene.true_poses.size(); ++k)
+      {
+        ba.addPose(k, keyframeTime(k), perturber.pose(scene.true_poses[k], 0.05, 0.1), observationsOf(scene, k));
+        for (const Observation & o : ba.removeOutliersOf(k))
+        {
+          EXPECT_EQ(o.keyframe, k) << "removeOutliersOf(" << k << ") removed a factor of keyframe " << o.keyframe;
+          result.removed.push_back(o);
+        }
+      }
+      ba.refine(3);
+      result.worst_error = worstPoseError(ba, scene);
+    }
+    catch (const std::exception & e)
+    {
+      ADD_FAILURE() << "flight threw: " << e.what();
+    }
+    return result;
+  }
+
+} // namespace
+
+TEST(Gate, RemovesNothingOnCleanData)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  const GatedFlight flight = flyGated(scene);
+  EXPECT_TRUE(flight.removed.empty()) << flight.removed.size() << " good factors removed";
+  EXPECT_LT(flight.worst_error, 0.03);
+}
+
+// Removals are (mostly) real wrong matches, and nearly all wrong matches get removed.
+// Not 100 %: with this test's rough pose guesses (0.05 rad, ~23 px) and 20 % wrong
+// matches, one solver step leaves the new pose slightly unsettled and ~9 % of the
+// removals are good measurements. Losing a few good factors costs no accuracy.
+TEST(Gate, RemovesMostlyWrongMatches)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  const auto corrupted = addWrongMatches(scene, 0.20);
+  const GatedFlight flight = flyGated(scene);
+
+  std::size_t correct = 0;
+  for (const Observation & o : flight.removed)
+  {
+    correct += corrupted.count({o.keyframe, o.landmark});
+  }
+  ASSERT_GT(flight.removed.size(), 100u);
+  EXPECT_GE(correct, flight.removed.size() * 85 / 100) << flight.removed.size() - correct << " good factors removed";
+  // And it catches nearly all of them.
+  EXPECT_GE(correct, corrupted.size() * 90 / 100) << "removed " << correct << " of " << corrupted.size();
+}
+
+// Huber alone crashes on 1 of these 5 outlier patterns (and drifts to ~2 cm on
+// the others); with the gate, all 5 stay near the clean-data accuracy.
+TEST(Gate, TwentyPercentWrongMatchesStayAtOneCentimetre)
+{
+  for (unsigned seed : {99u, 1u, 2u, 3u, 4u})
+  {
+    SyntheticScene scene = makeFlightScene();
+    addPixelNoise(scene, 0.5);
+    addWrongMatches(scene, 0.20, seed);
+    const GatedFlight flight = flyGated(scene);
+    EXPECT_GE(flight.worst_error, 0.0) << "seed " << seed;
+    EXPECT_LT(flight.worst_error, 0.015) << "seed " << seed;
+  }
+}
+
+TEST(Gate, ThirtyPercentWrongMatchesDoNotBreakTheSmoother)
+{
+  SyntheticScene scene = makeFlightScene();
+  addPixelNoise(scene, 0.5);
+  addWrongMatches(scene, 0.30);
+  const GatedFlight flight = flyGated(scene);
+  EXPECT_GE(flight.worst_error, 0.0);
+  EXPECT_LT(flight.worst_error, 0.015);
 }

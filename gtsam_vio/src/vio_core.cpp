@@ -53,8 +53,8 @@ namespace gtsam_vio
     return split;
   }
 
-  // The per-keyframe pipeline: split, add the pose, update the waiting room with
-  // the OPTIMIZED pose, add whatever became triangulable.
+  // The per-keyframe pipeline: split, add the pose, remove its wrong matches,
+  // update the waiting room with the OPTIMIZED pose, add whatever became triangulable.
   KeyframeStats VioCore::addKeyframe(std::size_t keyframe, double t, const gtsam::Pose3 &pose_guess,
                                      const std::vector<Observation> &observations)
   {
@@ -62,6 +62,8 @@ namespace gtsam_vio
 
     SplitObservations split = splitObservations(observations);
     stats.observations_used = ba_.addPose(keyframe, t, pose_guess, split.known);
+
+    stats.outliers_removed = ba_.removeOutliersOf(keyframe).size();
 
     std::vector<NewLandmark> landmarks = manager_.updateTracks(keyframe, ba_.pose(keyframe), split.unknown);
 

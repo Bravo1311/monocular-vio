@@ -606,3 +606,44 @@ observations of keyframe k
   view): bootstrap landmarks only → `addPose` runs out of known points around
   keyframe 45; with creation → all 60 keyframes, ~190 landmarks in the window,
   ~240 created, drift 7.7 cm over 15 units (0.5 %) with 0.5 px noise.
+
+## 20. Removing outliers from iSAM2: gate the newest keyframe, don't re-judge the window
+
+Lesson 8.3b. `findOutliers()` only lists bad factors; removing them means
+passing their **slot indices** (positions in `smoother_.getFactors()`) as
+`factorsToRemove` in a smoother update. *When* and *which* factors to remove
+matters far more than expected. Measured on GTSAM 4.3, 30-keyframe flight,
+0.5 px noise, wrong matches 20-80 px, 5 outlier patterns each, worst pose
+error in the window (Gauss-Newton iSAM2):
+
+```
+                                     10 %            20 %            30 %
+Huber only (rough guesses)           1.04 cm         1/5 throw       1/5 throw, 2.7 cm
+remove ALL factors > 2.45 px         0.84 cm         3/5 throw       5/5 throw
+  (after 2 extra steps)
+gate NEWEST keyframe > 10 px         0.85 cm         0.90 cm         1.07 cm   (0 throws in 30 runs)
+  (right after addPose)
+```
+
+Why "remove everything that looks bad" fails:
+- **Right after `addPose()` only one solver step has run**: the estimate has not
+  settled, so *good* factors exceed 2.45 px (on clean data it removed 15 good ones).
+- **Removing factors deep in the window** changes old, well-settled structure;
+  landmarks lose constraints and iSAM2 hits indeterminant systems.
+
+Why gating the newest keyframe works:
+- Wrong matches only ever **enter** through the newest keyframe; older factors
+  were already judged when they arrived.
+- At that moment the rest of the window is converged, so the new pose is pinned
+  by the majority of its observations (Huber keeps the wrong ones from pulling hard).
+- 10 px sits far above the noise (0.5-1 px) and far below a typical wrong match
+  (tens of px). On clean data it removes nothing. With 20 % wrong matches and
+  rough pose guesses (~23 px), ~9 % of removals are good measurements (one step
+  has not fully settled the new pose); that costs no accuracy. Errors between
+  2.45 and 10 px stay in the graph, softened by Huber.
+- Removing one of the newest factors never leaves a landmark with < 2 factors:
+  `addPose()` only uses landmarks that already have their own views.
+
+iSAM2's damped Dogleg steps instead of Gauss-Newton changed little. The real
+frontend's PnP RANSAC already drops most wrong matches before a keyframe is
+made; the backend gate is the second line of defence.

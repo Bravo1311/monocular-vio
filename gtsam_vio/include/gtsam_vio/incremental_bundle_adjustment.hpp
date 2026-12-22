@@ -166,11 +166,27 @@ namespace gtsam_vio
      * Evaluates every projection factor at the current estimate and returns the
      * observation it encodes (keyframe, landmark, measured pixel) if the
      * reprojection error |project(X, L) - measured| is above `threshold_px`.
-     * Lesson 7.5; lesson 8 removes them from the graph.
+     * Lesson 7.5. Lists only, changes nothing; removeOutliersOf() removes.
      *
      * @param threshold_px Pixel error above which a factor is an outlier [px].
      */
     std::vector<Observation> findOutliers(double threshold_px = VioConstants::kOutlierThresholdPx) const;
+
+    /**
+     * @brief Removes keyframe k's projection factors whose pixel error exceeds a threshold.
+     *
+     * Call right after addPose(k) (lesson 8.3b, docs/concepts.md §20): wrong
+     * matches only enter with the newest keyframe, and at that moment the rest
+     * of the window has settled. Only factors on X(keyframe) are judged, so a
+     * landmark never drops below its own earlier views. The removal is one
+     * smoother update (factors passed by slot index), which also re-optimizes.
+     *
+     * @param keyframe Index k of the keyframe whose factors are checked.
+     * @param threshold_px Pixel error above which a factor is removed [px].
+     * @return The removed observations (keyframe, landmark, measured pixel).
+     */
+    std::vector<Observation> removeOutliersOf(std::size_t keyframe,
+                                              double threshold_px = VioConstants::kGatePx);
 
     /// Total graph error 0.5 * sum((residual / sigma)^2) at the current estimate.
     double error() const;
@@ -180,11 +196,13 @@ namespace gtsam_vio
 
   private:
     /**
-     * @brief Hands new factors, values and timestamps to the smoother, then
-     *        forgets landmarks that the smoother has marginalized.
+     * @brief Hands new factors, values and timestamps (and factors to remove, by
+     *        slot index) to the smoother, then forgets landmarks that the
+     *        smoother has marginalized.
      */
     void update(const gtsam::NonlinearFactorGraph & new_factors, const gtsam::Values & new_values,
-                const gtsam::FixedLagSmoother::KeyTimestampMap & new_timestamps);
+                const gtsam::FixedLagSmoother::KeyTimestampMap & new_timestamps,
+                const gtsam::FactorIndices & factors_to_remove = gtsam::FactorIndices());
 
     gtsam::IncrementalFixedLagSmoother smoother_; ///< ISAM2 + fixed-lag marginalization; owns graph and estimate.
     gtsam::Cal3_S2::shared_ptr K_;       ///< Calibration shared by all projection factors.

@@ -14,6 +14,8 @@
  *   LandmarkManager changes.
  * - The whole traverse through VioCore alone: all 60 keyframes, poses within
  *   1 cm (exact pixels) and drift below 1 % of the distance (0.5 px noise).
+ * - Lesson 8.3b: with 20 % wrong matches the traverse still completes, the gate
+ *   reports removals in KeyframeStats, and drift stays below 1 %.
  */
 #include <gtest/gtest.h>
 
@@ -54,7 +56,7 @@ namespace
   }
 
   /// Flies keyframes 2.. through VioCore; returns how many keyframes completed.
-  std::size_t fly(VioCore & core, const SyntheticScene & scene, std::size_t & created)
+  std::size_t fly(VioCore & core, const SyntheticScene & scene, std::size_t & created, std::size_t * removed = nullptr)
   {
     Perturber perturber(17);
     created = 0;
@@ -65,7 +67,9 @@ namespace
       const gtsam::Pose3 guess = perturber.pose(core.backend().pose(k - 1) * motion, 0.01, 0.02);
       try
       {
-        created += core.addKeyframe(k, keyframeTime(k), guess, observationsOf(scene, k)).landmarks_created;
+        const KeyframeStats stats = core.addKeyframe(k, keyframeTime(k), guess, observationsOf(scene, k));
+        created += stats.landmarks_created;
+        if (removed) *removed += stats.outliers_removed;
       }
       catch (const std::runtime_error &)
       {
@@ -187,6 +191,26 @@ TEST(VioCore, DriftStaysBelowOnePercent)
   std::size_t created = 0;
 
   ASSERT_EQ(fly(core, scene, created), 60u);
+  const double distance = (scene.true_poses[59].translation() - scene.true_poses[0].translation()).norm();
+  for (std::size_t k = 0; k < 60; ++k)
+  {
+    if (!core.backend().hasPose(k)) continue;
+    EXPECT_LT((core.backend().pose(k).translation() - scene.true_poses[k].translation()).norm(), 0.01 * distance)
+      << "keyframe " << k;
+  }
+}
+
+TEST(VioCore, WrongMatchesAreGated)
+{
+  SyntheticScene scene = makeTraverseScene();
+  addPixelNoise(scene, 0.5);
+  addWrongMatches(scene, 0.20);
+  VioCore core(scene.K, 2.0);
+  bootstrap(core, scene);
+  std::size_t created = 0, removed = 0;
+
+  ASSERT_EQ(fly(core, scene, created, &removed), 60u);
+  EXPECT_GT(removed, 200u);
   const double distance = (scene.true_poses[59].translation() - scene.true_poses[0].translation()).norm();
   for (std::size_t k = 0; k < 60; ++k)
   {

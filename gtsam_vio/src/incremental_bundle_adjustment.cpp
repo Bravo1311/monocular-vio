@@ -189,13 +189,15 @@ namespace gtsam_vio
     }
   }
 
-  // The only place data reaches the smoother: hands over the three bags, then removes
-  // from landmarks_ every landmark the smoother has marginalized.
+  // The only place data reaches the smoother: hands over the three bags (and the slots
+  // of factors to remove), then removes from landmarks_ every landmark the smoother
+  // has marginalized.
   void IncrementalBundleAdjustment::update(const gtsam::NonlinearFactorGraph &new_factors,
                                            const gtsam::Values &new_values,
-                                           const gtsam::FixedLagSmoother::KeyTimestampMap &new_timestamps)
+                                           const gtsam::FixedLagSmoother::KeyTimestampMap &new_timestamps,
+                                           const gtsam::FactorIndices &factors_to_remove)
   {
-    smoother_.update(new_factors, new_values, new_timestamps);
+    smoother_.update(new_factors, new_values, new_timestamps, factors_to_remove);
     // Marginalized landmarks are gone: later observations of them must be skipped.
     const gtsam::Values &in_window = smoother_.getLinearizationPoint();
     for (auto it = landmarks_.begin(); it != landmarks_.end();)
@@ -267,6 +269,46 @@ namespace gtsam_vio
     }
 
     return outliers;
+  }
+
+  // Removes keyframe k's projection factors with pixel error above threshold_px:
+  // collects their slot indices, then one update() with them as factors_to_remove.
+  std::vector<Observation> IncrementalBundleAdjustment::removeOutliersOf(std::size_t keyframe, double threshold_px)
+  {
+    std::vector<Observation> removed;
+    gtsam::FactorIndices slots;
+
+    const gtsam::Values estimate = smoother_.calculateEstimate();
+    const gtsam::NonlinearFactorGraph &factors = smoother_.getFactors();
+
+    for (std::size_t slot = 0; slot < factors.size(); ++slot)
+    {
+      // 1. Only projection factors (an empty slot casts to nullptr too)
+      const auto projection = std::dynamic_pointer_cast<ProjectionFactor>(factors[slot]);
+      if (!projection)
+      {
+        continue;
+      }
+      // 2. Only this keyframe's factors: key1 is the pose
+      if (projection->key1() != X(keyframe))
+        continue;
+      // 3. Above the gate: remember where it is, and what it was
+      if (projection->unwhitenedError(estimate).norm() > threshold_px)
+      {
+        slots.push_back(slot);
+        removed.push_back({keyframe,                                  // keyframe k
+                           gtsam::Symbol(projection->key2()).index(), // landmark j of L(j)
+                           projection->measured()});                  // the measured pixel
+      }
+    }
+    
+    // 4. One update: no new data, just the slots to remove (it also re-optimizes)
+    if (!slots.empty())
+    {
+      update(gtsam::NonlinearFactorGraph(), gtsam::Values(), gtsam::FixedLagSmoother::KeyTimestampMap(), slots);
+    }
+
+    return removed;
   }
 
   // Total cost of all factors at the current estimate.

@@ -41,6 +41,11 @@ namespace gtsam_vio
     /// A projection whose pixel error exceeds this is an outlier [px]:
     /// sqrt(5.991) * kPixelSigma, the chi-square 95 % bound for 2 DOF (ORB-SLAM's test).
     static constexpr double kOutlierThresholdPx = 2.448;
+    /// Gate for the NEWEST keyframe's projection factors, right after it is added [px].
+    /// Wider than kOutlierThresholdPx because only one solver step has run: an
+    /// unsettled pose adds a few px to good measurements, while wrong matches are
+    /// tens of px off (docs/concepts.md §20).
+    static constexpr double kGatePx = 10.0;
     /// @}
 
     /// @name Landmark creation (lesson 8.1)

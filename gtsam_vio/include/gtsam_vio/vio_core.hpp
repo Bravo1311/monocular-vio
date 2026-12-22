@@ -8,6 +8,7 @@
  *
  *   1. split the keyframe's observations: landmarks in the graph | other tracks
  *   2. addPose() with the known ones                 -> X(k) optimized
+ *   2b. removeOutliersOf(k)                          -> X(k)'s wrong matches removed
  *   3. updateTracks() with the others and pose(k)    -> tracks ready to triangulate
  *   4. addLandmarks() with those                     -> new L(j) in the graph
  *
@@ -37,6 +38,7 @@ namespace gtsam_vio
   {
     std::size_t observations_used{0}; ///< Projection factors added to X(k) (known landmarks).
     std::size_t landmarks_created{0}; ///< New landmarks added to the graph.
+    std::size_t outliers_removed{0};  ///< Keyframe k's factors removed by the gate (lesson 8.3b).
   };
 
   /**
