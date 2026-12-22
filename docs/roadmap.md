@@ -16,7 +16,7 @@ ATE **0.235 m** on EuRoC MH_01 (lesson 5, two segments, per-segment Sim(3)).
 | # | Lesson | What gets written | Key result / test | Status |
 |---|---|---|---|---|
 | 7.1 | Pose conventions | `toGtsamPose` / `fromGtsamPose` (world→camera ↔ camera→world) | GTSAM projects to the same pixel as the frontend | ✅ `4dd3b55` |
-| 7.2 | Incremental BA with ISAM2 | `initialize`, `addKeyframe`, `refine`: projection factors, one insert per variable, one `update()` = one Gauss-Newton step | truth recovered to 0.1 mm; ISAM2 plateaus at the relinearization threshold (concepts §13) | ✅ `0e02c7f` |
+| 7.2 | Incremental BA with ISAM2 | `initialize`, `addPose`, `refine`: projection factors, one insert per variable, one `update()` = one Gauss-Newton step | truth recovered to 0.1 mm; ISAM2 plateaus at the relinearization threshold (concepts §13) | ✅ `0e02c7f` |
 | 7.3 | Gauge freedom | prior on X0 + `RangeFactor` on the bootstrap baseline: exactly 7 DOF | freezing X1 5.6 mm off → 19 cm error; 7-DOF anchor → 1.6 cm (§14) | ✅ `f22a13d` |
 | 7.4 | Fixed-lag window (as in the thesis) | `IncrementalFixedLagSmoother`, `KeyTimestampMap`; landmark timestamp = last seen | 2 s window holds 10–11 poses; without refresh all landmarks die at 2.2 s (§15) | ✅ `29fbdfa` |
 | 7.5 | Outliers | Huber pixel noise (`kHuberK = 1.345`), `findOutliers()` (χ² 2 DOF, 2.45 px) | Gaussian crashes at 1 % wrong matches (cheirality); Huber holds 1 cm at 10 % (§16) | ✅ `5d03362` |

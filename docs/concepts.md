@@ -364,7 +364,7 @@ keyframe. Lower it only if a test or an application needs the last decimals.
 **A new pose needs enough factors.** A Pose3 has 6 unknowns; each pixel gives
 2 equations, so a keyframe with fewer than 3 observations of known landmarks
 is undetermined and ISAM2 throws `IndeterminantLinearSystemException`. That's
-why `addKeyframe()` refuses keyframes with too few usable observations
+why `addPose()` refuses keyframes with too few usable observations
 (`kMinKeyframeObservations = 6`, a margin over the minimum of 3).
 
 ## 14. Gauge freedom: fix exactly 7 degrees of freedom, no more
@@ -591,8 +591,8 @@ Every keyframe goes through the backend in this order (lesson 8.2; it becomes
 
 ```
 observations of keyframe k
-   ├── tracks that ARE landmarks ──► addKeyframe(k, t, pose_guess, known)   → X(k) optimized
-   └── tracks that are NOT ────────► LandmarkManager::addKeyframe(k, pose(k), tracks)
+   ├── tracks that ARE landmarks ──► addPose(k, t, pose_guess, known)   → X(k) optimized
+   └── tracks that are NOT ────────► LandmarkManager::updateTracks(k, pose(k), tracks)
                                          └── tracks with ≥ 1.5° parallax, triangulated ──► addLandmarks(t, new)
 ```
 
@@ -603,6 +603,6 @@ observations of keyframe k
   pose would reference a key the smoother no longer has. Fewer than 2 such views
   → the point is undetermined (3 unknowns, 2 equations) → skip it.
 - Measured on the 60-keyframe traverse (every bootstrap landmark leaves the
-  view): bootstrap landmarks only → `addKeyframe` runs out of known points around
+  view): bootstrap landmarks only → `addPose` runs out of known points around
   keyframe 45; with creation → all 60 keyframes, ~190 landmarks in the window,
   ~240 created, drift 7.7 cm over 15 units (0.5 %) with 0.5 px noise.

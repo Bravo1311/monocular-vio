@@ -40,7 +40,7 @@ namespace
     return {k, T_wc, gtsam::PinholeCamera<gtsam::Cal3_S2>(T_wc, *kK).project(point)};
   }
 
-  /// The same as an Observation of track `id`, for LandmarkManager::addKeyframe.
+  /// The same as an Observation of track `id`, for LandmarkManager::updateTracks.
   Observation observe(std::size_t k, std::size_t id, const gtsam::Pose3 & T_wc, const gtsam::Point3 & point)
   {
     return {k, id, see(k, T_wc, point).pixel};
@@ -136,12 +136,12 @@ TEST(LandmarkManager, WaitsForParallaxThenCreatesTheLandmark)
   for (std::size_t k = 0; k < 3; ++k)
   {
     const gtsam::Pose3 T_wc = cameraAt(0.01 * static_cast<double>(k));
-    EXPECT_TRUE(manager.addKeyframe(k, T_wc, {observe(k, 7, T_wc, point)}).empty()) << "keyframe " << k;
+    EXPECT_TRUE(manager.updateTracks(k, T_wc, {observe(k, 7, T_wc, point)}).empty()) << "keyframe " << k;
     EXPECT_TRUE(manager.isPending(7));
   }
 
   const gtsam::Pose3 far = cameraAt(0.25);
-  const std::vector<NewLandmark> created = manager.addKeyframe(3, far, {observe(3, 7, far, point)});
+  const std::vector<NewLandmark> created = manager.updateTracks(3, far, {observe(3, 7, far, point)});
   ASSERT_EQ(created.size(), 1u);
   EXPECT_EQ(created[0].id, 7u);
   EXPECT_LT((created[0].position - point).norm(), 1e-6);
@@ -159,7 +159,7 @@ TEST(LandmarkManager, RotationAloneNeverCreatesALandmark)
   for (std::size_t k = 0; k < 5; ++k)
   {
     const gtsam::Pose3 T_wc = cameraAt(0.0, 0.03 * static_cast<double>(k));
-    EXPECT_TRUE(manager.addKeyframe(k, T_wc, {observe(k, 3, T_wc, point)}).empty()) << "keyframe " << k;
+    EXPECT_TRUE(manager.updateTracks(k, T_wc, {observe(k, 3, T_wc, point)}).empty()) << "keyframe " << k;
   }
   EXPECT_TRUE(manager.isPending(3));
 }
@@ -169,10 +169,10 @@ TEST(LandmarkManager, LostTracksAreDropped)
 {
   const gtsam::Point3 a(0.0, 0.0, 5.0), b(1.0, 0.0, 6.0);
   LandmarkManager manager(kK);
-  manager.addKeyframe(0, cameraAt(0.0), {observe(0, 4, cameraAt(0.0), a), observe(0, 5, cameraAt(0.0), b)});
+  manager.updateTracks(0, cameraAt(0.0), {observe(0, 4, cameraAt(0.0), a), observe(0, 5, cameraAt(0.0), b)});
   ASSERT_EQ(manager.numPending(), 2u);
 
-  manager.addKeyframe(1, cameraAt(0.01), {observe(1, 4, cameraAt(0.01), a)});
+  manager.updateTracks(1, cameraAt(0.01), {observe(1, 4, cameraAt(0.01), a)});
   EXPECT_TRUE(manager.isPending(4));
   EXPECT_FALSE(manager.isPending(5));
   EXPECT_EQ(manager.numPending(), 1u);
@@ -186,10 +186,10 @@ TEST(LandmarkManager, BadTracksAreDropped)
 {
   const gtsam::Point3 point(0.2, 0.0, 5.0);
   LandmarkManager manager(kK);
-  manager.addKeyframe(0, cameraAt(0.0), {observe(0, 10, cameraAt(0.0), point)});
+  manager.updateTracks(0, cameraAt(0.0), {observe(0, 10, cameraAt(0.0), point)});
 
   Observation wrong = observe(1, 10, cameraAt(0.3), point); // ~3.4 deg of parallax
   wrong.pixel += gtsam::Point2(0.0, 25.0);
-  EXPECT_TRUE(manager.addKeyframe(1, cameraAt(0.3), {wrong}).empty());
+  EXPECT_TRUE(manager.updateTracks(1, cameraAt(0.3), {wrong}).empty());
   EXPECT_FALSE(manager.isPending(10));
 }

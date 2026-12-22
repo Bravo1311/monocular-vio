@@ -34,6 +34,8 @@ namespace gtsam_vio
 
   using ProjectionFactor = gtsam::GenericProjectionFactor<gtsam::Pose3, gtsam::Point3, gtsam::Cal3_S2>;
 
+  // Constructor: creates the fixed-lag smoother (window lag_s) and the three noise
+  // models every factor uses (Huber pixel noise, X(0) anchor, baseline scale).
   IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K, double lag_s)
       : smoother_(lag_s, makeIsam2Params()),
         K_(std::move(K)),
@@ -44,6 +46,8 @@ namespace gtsam_vio
   {
   }
 
+  // First update: X(0), X(1), the bootstrap landmarks and their projection factors,
+  // plus the gauge (prior on X(0), range X(0)-X(1)). Fills the three bags, one update().
   void IncrementalBundleAdjustment::initialize(
       double t0, const gtsam::Pose3 &T_wc0, double t1, const gtsam::Pose3 &T_wc1,
       const std::map<std::size_t, gtsam::Point3> &landmark_guesses,
@@ -94,13 +98,16 @@ namespace gtsam_vio
     initialized_ = true;
   }
 
-  std::size_t IncrementalBundleAdjustment::addKeyframe(
+  // Adds keyframe k's pose X(k) with one projection factor per observation of a landmark
+  // already in the graph, and refreshes those landmarks' timestamps. Throws, adding
+  // nothing, if fewer than kMinKeyframeObservations such observations.
+  std::size_t IncrementalBundleAdjustment::addPose(
       std::size_t keyframe, double t, const gtsam::Pose3 &pose_guess,
       const std::vector<Observation> &observations)
   {
     if (!initialized_)
     {
-      throw std::logic_error("Call initialize() before addKeyframe()");
+      throw std::logic_error("Call initialize() before addPose()");
     }
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
@@ -133,6 +140,9 @@ namespace gtsam_vio
     return added;
   }
 
+  // Adds the LandmarkManager's new landmarks: each one not yet in the graph and with
+  // >= 2 views from keyframes still in the window gets L(id), timestamp t and one
+  // factor per such view. One update() for all of them. Returns how many were added.
   std::size_t IncrementalBundleAdjustment::addLandmarks(double t, const std::vector<NewLandmark> &landmarks)
   {
     gtsam::NonlinearFactorGraph new_factors;
@@ -170,6 +180,7 @@ namespace gtsam_vio
     return added;
   }
 
+  // Runs `iterations` extra smoother steps with no new data, to converge further.
   void IncrementalBundleAdjustment::refine(std::size_t iterations)
   {
     for (std::size_t i = 0; i < iterations; ++i)
@@ -178,6 +189,8 @@ namespace gtsam_vio
     }
   }
 
+  // The only place data reaches the smoother: hands over the three bags, then removes
+  // from landmarks_ every landmark the smoother has marginalized.
   void IncrementalBundleAdjustment::update(const gtsam::NonlinearFactorGraph &new_factors,
                                            const gtsam::Values &new_values,
                                            const gtsam::FixedLagSmoother::KeyTimestampMap &new_timestamps)
@@ -191,11 +204,13 @@ namespace gtsam_vio
     }
   }
 
+  // True if X(keyframe) is still in the window.
   bool IncrementalBundleAdjustment::hasPose(std::size_t keyframe) const
   {
     return smoother_.getLinearizationPoint().exists(X(keyframe));
   }
 
+  // Counts the pose keys ('x') in the window.
   std::size_t IncrementalBundleAdjustment::numPoses() const
   {
     std::size_t count = 0;
@@ -206,16 +221,20 @@ namespace gtsam_vio
     return count;
   }
 
+  // Current best estimate of X(keyframe). Throws if it is not in the window.
   gtsam::Pose3 IncrementalBundleAdjustment::pose(std::size_t keyframe) const
   {
     return smoother_.calculateEstimate<gtsam::Pose3>(X(keyframe));
   }
 
+  // Current best estimate of L(landmark). Throws if it is not in the window.
   gtsam::Point3 IncrementalBundleAdjustment::landmark(std::size_t landmark) const
   {
     return smoother_.calculateEstimate<gtsam::Point3>(L(landmark));
   }
 
+  // Returns the observation behind every projection factor whose raw pixel error
+  // at the current estimate exceeds threshold_px. Changes nothing.
   std::vector<Observation> IncrementalBundleAdjustment::findOutliers(double threshold_px) const
   {
     std::vector<Observation> outliers;
@@ -250,6 +269,7 @@ namespace gtsam_vio
     return outliers;
   }
 
+  // Total cost of all factors at the current estimate.
   double IncrementalBundleAdjustment::error() const
   {
     return smoother_.getFactors().error(smoother_.calculateEstimate());

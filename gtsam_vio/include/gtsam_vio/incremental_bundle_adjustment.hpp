@@ -18,7 +18,7 @@
  *
  * Landmarks enter the graph at initialization (those seen by both bootstrap
  * keyframes) and later through addLandmarks(), fed by the LandmarkManager
- * (lessons 8.1, 8.2). addKeyframe() only uses observations of landmarks that
+ * (lessons 8.1, 8.2). addPose() only uses observations of landmarks that
  * are already in the graph; the caller sends the others to the LandmarkManager.
  */
 #pragma once
@@ -51,8 +51,8 @@ namespace gtsam_vio
    * @code
    *   IncrementalBundleAdjustment ba(K);               // window VioConstants::kSmootherLagSec
    *   ba.initialize(t0, T_wc0, t1, T_wc1, landmark_guesses, observations_of_keyframes_0_and_1);
-   *   ba.addKeyframe(2, t2, pose_guess_2, observations_of_keyframe_2);
-   *   ba.addKeyframe(3, ...);
+   *   ba.addPose(2, t2, pose_guess_2, observations_of_keyframe_2);
+   *   ba.addPose(3, ...);
    *   ba.pose(3);   // current estimate
    * @endcode
    */
@@ -111,7 +111,7 @@ namespace gtsam_vio
      * @throws std::logic_error If not initialized.
      * @throws std::runtime_error If too few usable observations.
      */
-    std::size_t addKeyframe(std::size_t keyframe, double t, const gtsam::Pose3 & pose_guess,
+    std::size_t addPose(std::size_t keyframe, double t, const gtsam::Pose3 & pose_guess,
                             const std::vector<Observation> & observations);
 
     /**
@@ -129,7 +129,7 @@ namespace gtsam_vio
      * One smoother update for all of them (none if nothing was added).
      *
      * @param t Time of the current keyframe [s] (the landmarks were just seen).
-     * @param landmarks Output of LandmarkManager::addKeyframe().
+     * @param landmarks Output of LandmarkManager::updateTracks().
      * @return Number of landmarks added.
      */
     std::size_t addLandmarks(double t, const std::vector<NewLandmark> & landmarks);
@@ -175,6 +175,7 @@ namespace gtsam_vio
     /// Total graph error 0.5 * sum((residual / sigma)^2) at the current estimate.
     double error() const;
 
+    /// True once initialize() has run.
     bool isInitialized() const { return initialized_; }
 
   private:

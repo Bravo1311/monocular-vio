@@ -27,17 +27,18 @@ namespace gtsam_vio
 
   } // namespace
 
-  // return the pose for camera to world transform
+  // Frontend (world -> camera: R, t) to GTSAM (camera -> world): R_wc = R^T, p_wc = -R^T t.
+  // Throws if the pose is not finite or R is not a proper rotation.
   gtsam::Pose3 toGtsamPose(const WorldToCamera & pose)
   {
     checkPose(pose);
     Eigen::Matrix4d T_wc = Eigen::Matrix4d::Identity();
     T_wc.block<3, 3>(0, 0) = pose.R.transpose();
-    T_wc.block<3, 1>(0, 3) = -pose.R.transpose() * pose.t;    
+    T_wc.block<3, 1>(0, 3) = -pose.R.transpose() * pose.t;
     return gtsam::Pose3(T_wc);
   }
 
-  // return the pose for world to camera transform
+  // GTSAM (camera -> world) back to the frontend's world -> camera: the same formula.
   WorldToCamera fromGtsamPose(const gtsam::Pose3 & T_wc)
   {
     const Eigen::Matrix4d M = T_wc.matrix();

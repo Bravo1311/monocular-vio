@@ -71,7 +71,7 @@ namespace gtsam_vio
    * @par Usage, once per keyframe
    * @code
    *   // observations: this keyframe's observations of tracks NOT yet in the graph
-   *   for (const NewLandmark & landmark : manager.addKeyframe(k, T_wc_k, observations)) { ... }
+   *   for (const NewLandmark & landmark : manager.updateTracks(k, T_wc_k, observations)) { ... }
    * @endcode
    */
   class LandmarkManager
@@ -95,7 +95,7 @@ namespace gtsam_vio
      * @param observations Its observations of tracks that are not landmarks yet
      *                     (Observation::landmark = track id).
      */
-    std::vector<NewLandmark> addKeyframe(std::size_t keyframe, const gtsam::Pose3 & T_wc,
+    std::vector<NewLandmark> updateTracks(std::size_t keyframe, const gtsam::Pose3 & T_wc,
                                          const std::vector<Observation> & observations);
 
     /// True if track `id` is waiting for enough parallax.

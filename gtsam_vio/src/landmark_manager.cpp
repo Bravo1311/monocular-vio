@@ -10,6 +10,8 @@
 namespace gtsam_vio
 {
 
+  // Angle between the world-frame viewing rays of two sightings of a track [rad].
+  // Only camera translation creates an angle; pure rotation gives 0.
   double rayAngle(const gtsam::Cal3_S2 &K, const TrackObservation &a, const TrackObservation &b)
   {
     // 1. Pixel -> normalized image coordinates (x, y) = ((u - cx) / fx, (v - cy) / fy)
@@ -25,6 +27,8 @@ namespace gtsam_vio
     return std::acos(cos_angle);
   }
 
+  // 3D point where a track's rays cross (DLT + refinement), or nullopt if there are
+  // < 2 views, GTSAM fails, or the point is behind / disagrees with any camera.
   std::optional<gtsam::Point3> triangulateTrack(const gtsam::Cal3_S2::shared_ptr &K,
                                                 const std::vector<TrackObservation> &track)
   {
@@ -72,7 +76,9 @@ namespace gtsam_vio
     return point;
   }
 
-  std::vector<NewLandmark> LandmarkManager::addKeyframe(std::size_t keyframe, const gtsam::Pose3 &T_wc,
+  // Once per keyframe: records its sightings of unknown tracks, drops lost tracks,
+  // and returns (and forgets) the tracks with enough parallax that triangulate.
+  std::vector<NewLandmark> LandmarkManager::updateTracks(std::size_t keyframe, const gtsam::Pose3 &T_wc,
                                                         const std::vector<Observation> &observations)
   {
     // 1. Record, and remember which tracks this keyframe saw.
