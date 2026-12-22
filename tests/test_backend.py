@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("gtsam_vio_py")
 
-from monocular_vio.backend import Backend  # noqa: E402
+from monocular_vio.backend import Backend, _arrays  # noqa: E402
 from monocular_vio.keyframes import Keyframe  # noqa: E402
 from monocular_vio.vo import Pose  # noqa: E402
 
@@ -143,3 +143,46 @@ def test_mismatched_arrays_raise_value_error():
     with pytest.raises(ValueError):
         backend.core.add_keyframe(2, T0_NS, poses[2].R, poses[2].t,
                                   np.array([1, 2, 3], dtype=np.int64), np.zeros((2, 2)))
+
+
+@pytest.mark.parametrize("bad", ["nan", "mirror"])
+def test_broken_pose_is_refused_at_the_border(bad):
+    """bindings.cpp converts poses with toGtsamPose, which runs checkPose: a NaN or
+    mirrored rotation from the frontend raises ValueError instead of entering the graph."""
+    poses, xyz, observations = _scene()
+    backend = _bootstrapped(poses, xyz, observations, np.random.default_rng(8))
+    R = poses[2].R.copy()
+    if bad == "nan":
+        R[0, 0] = np.nan
+    else:
+        R[:, 0] *= -1                      # det = -1: a mirror, not a rotation
+    ids, pixels = _arrays(_keyframe(2, poses[2], observations[2]))
+    with pytest.raises(ValueError):
+        backend.core.add_keyframe(2, T0_NS, R, poses[2].t, ids, pixels)
+    assert backend.core.num_poses() == 2   # nothing was added
+
+
+def test_pose_guess_follows_the_backend_not_the_drifting_frontend():
+    """Lesson 8.5a. The frontend's absolute poses drift away from the backend's map
+    (open loop: different scale and position drift). The guess for X(k) must be
+    the backend's previous pose moved by the frontend's SHORT motion, which stays
+    accurate, rather than the frontend's absolute pose, which does not.
+
+    Here every frontend pose after the bootstrap is shifted by 3 cm more than the
+    one before (and its motion is still exact): by keyframe 24 the frontend is
+    66 cm off, which made the backend gate out good measurements and fall apart.
+    """
+    poses, xyz, observations = _scene()
+    rng = np.random.default_rng(7)
+    backend = _bootstrapped(poses, xyz, observations, rng)
+    drift = np.array([0.03, 0.0, 0.01])
+    removed = 0
+    for k in range(2, KEYFRAMES):
+        truth = poses[k]
+        drifted = Pose(truth.R, -truth.R @ (truth.center + (k - 1) * drift))  # world -> camera, shifted
+        stats = backend.add(_keyframe(k, drifted, observations[k]))
+        removed += stats["outliers_removed"]
+    assert removed == 0, f"{removed} good measurements gated out"
+    for k in range(KEYFRAMES):
+        if backend.has_pose(FRAME_STEP * k):
+            assert np.linalg.norm(backend.pose(FRAME_STEP * k).center - poses[k].center) < 0.01, f"keyframe {k}"

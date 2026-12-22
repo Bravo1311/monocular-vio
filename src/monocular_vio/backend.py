@@ -49,6 +49,7 @@ class Backend:
         self.core = self._module.VioCore(fx, fy, cx, cy, lag_s=self.lag_s)
         self._k_of_frame: dict[int, int] = {}
         self._first: Keyframe | None = None
+        self._previous: Keyframe | None = None
 
     @property
     def initialized(self) -> bool:
@@ -81,13 +82,19 @@ class Backend:
                                  landmark_ids, landmark_xyz)
             self._k_of_frame = {first.index: 0, second.index: 1}
             self._first = None
+            self._previous = second
             return None
 
         # Case 3: every later keyframe -> the next backend number
         k = len(self._k_of_frame)
         ids, pixels = _arrays(keyframe)
-        stats = self.core.add_keyframe(k, keyframe.timestamp_ns, keyframe.pose.R, keyframe.pose.t, ids, pixels)
+        motion = keyframe.pose.relative_to(self._previous.pose)   # frontend's step
+        anchor = self.pose(self._previous.index)
+        R_new = motion.R @ anchor.R
+        t_new = motion.R @ anchor.t + motion.t
+        stats = self.core.add_keyframe(k, keyframe.timestamp_ns, R_new, t_new, ids, pixels)
         self._k_of_frame[keyframe.index] = k   # only reached if add_keyframe did not raise
+        self._previous = keyframe
         return stats
 
     def has_pose(self, frame_index: int) -> bool:

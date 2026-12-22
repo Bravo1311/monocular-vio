@@ -676,3 +676,62 @@ system Python (NumPy 1.26) it "worked", which hid the cause. Fix: pybind11 3.1
 from pip; `CMakeLists.txt` requires >= 2.12, so an old one fails at configure
 time instead of crashing at run time.
 
+## 22. Open loop on real data: the frontend's pose is a bad guess for the backend
+
+Lesson 8.5a, EuRoC MH_01. The frontend and the backend each keep their own map,
+and in an open loop nothing keeps them aligned: their scales drifted ~15 % apart.
+Using the frontend's **absolute** PnP pose as the backend's starting guess worked
+early in a segment and failed later:
+
+```
+                      segment 0   segment 1   MH_01 ATE   refused
+frontend (lesson 5)    5.4 cm      28 cm      0.235 m       -
+backend, frontend pose 1.4 cm      40 cm      0.316 m       1      as guess
+backend, chained guess 1.0 cm      16 cm      0.128 m       0      (smoothed)
+```
+
+The failure chain (per-keyframe log, `keyframes.csv`): the guess sits tens of cm
+off in the backend's frame -> after one solver step good measurements are still
+> 10 px off -> the gate removes ~half of each keyframe's factors -> the pose stays
+wrong -> new tracks fail triangulation (new landmarks ~50 -> ~6 per keyframe) ->
+the window thins out -> the next guess is worse -> indeterminant system.
+
+**Fix:** guess(k) = backend's optimized pose of the previous keyframe, moved by the
+frontend's motion since then (`Pose.relative_to`). A short relative motion stays
+accurate when the absolute pose has drifted. VINS-Mono and ORB-SLAM predict the
+next pose the same way (last optimized state + short motion / motion model).
+Test: `tests/test_backend.py::test_pose_guess_follows_the_backend_not_the_drifting_frontend`.
+
+
+## 23. Pose3 is a transformation T; transformTo/From; retract and the exp map
+
+**Pose3 = T.** A `Pose3` is the 4x4 rigid transformation `T = [R t; 0 1]`
+(SE(3)), stored as `Rot3` + `Point3`; `pose.matrix()` gives the 4x4.
+
+| matrix | Pose3 |
+|---|---|
+| `T·p` | `transformFrom(p)` = `R·p + t` |
+| `T⁻¹·p` | `transformTo(p)` = `Rᵀ·(p − t)` |
+| `T_a·T_b`, `T⁻¹`, `T_a⁻¹·T_b` | `a * b`, `inverse()`, `a.between(b)` |
+
+A T always has a direction. `X(k)` is T_wc (camera -> world): `transformFrom`
+takes a camera-frame point to the world, `transformTo` takes a world point into
+the camera frame (`landmark_manager.cpp`: `transformTo(point).z() <= 0` = behind
+the camera; `PinholeCamera::project` does the same before dividing by z). The
+frontend's `Pose(R, t)` is T_cw, so its `R·x + t` is GTSAM's `transformTo(x)`.
+
+**Why not add corrections to the matrix?** R + small numbers is no longer a
+rotation (columns stop being unit length and perpendicular). A correction is
+instead "turn this much about this axis": 3 numbers ω, direction = axis,
+length = angle in rad. The **exp map** turns ω into a valid rotation matrix
+(`exp((0, 0.1, 0))` = 5.7° about y); for a pose, 6 numbers ξ (3 turn, 3 move).
+
+**Retract** applies a correction: `T_new = T · exp(ξ)` (`pose.retract(xi)`);
+the moves are in the pose's own (camera) frame. Its inverse, `localCoordinates`
+(log map), gives the ξ between two poses. Globe analogy: the solver does
+arithmetic on a flat sheet touching the globe; retract walks the steps on the
+globe, so the result always stays a valid pose.
+
+In every `smoother_.update()` (one Gauss-Newton step): linearize, solve one small
+vector per variable (6 per `X(k)`, 3 per `L(j)`), then `X(k).retract(ξ)` and
+`L(j) + δ`. Hence a projection factor's Jacobians are 2x6 (pose) and 2x3 (landmark).

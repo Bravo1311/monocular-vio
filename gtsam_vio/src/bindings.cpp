@@ -47,10 +47,7 @@ namespace gtsam_vio
     // Frontend pose (world -> camera) to GTSAM (camera -> world).
     gtsam::Pose3 toPose3(const Eigen::Matrix3d &R, const Eigen::Vector3d &t)
     {
-      Eigen::Matrix4d T_wc = Eigen::Matrix4d::Identity();
-      T_wc.block<3, 3>(0, 0) = R.transpose();
-      T_wc.block<3, 1>(0, 3) = -R.transpose() * t;
-      return gtsam::Pose3(T_wc);
+      return toGtsamPose({R, t});
     }
 
     // One keyframe's NumPy observations to the backend's Observation list.
