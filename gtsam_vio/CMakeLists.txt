@@ -14,6 +14,13 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(GTSAM REQUIRED)
 find_package(Eigen3 REQUIRED)
+# pybind11 needs the Python headers; ament_cmake_python only asks for the interpreter.
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
+# pybind11 >= 2.12 is required for NumPy 2 (older ones segfault converting arrays).
+# The image installs it with pip into the venv; ask that Python where it is.
+execute_process(COMMAND "${Python3_EXECUTABLE}" -m pybind11 --cmakedir
+  OUTPUT_VARIABLE pybind11_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+find_package(pybind11 2.12 CONFIG REQUIRED)
 
 include_directories(include)
 
@@ -27,6 +34,16 @@ add_library(vio_core
   src/vio_core.cpp
 )
 target_link_libraries(vio_core gtsam gtsam_unstable Eigen3::Eigen)
+# Linked into the Python module (a shared object) below.
+set_target_properties(vio_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# ---- Python module gtsam_vio_py: VioCore for the Python frontend (lesson 8.4) ----
+pybind11_add_module(gtsam_vio_py src/bindings.cpp)
+target_link_libraries(gtsam_vio_py PRIVATE vio_core)
+set(VIO_PYTHON_INSTALL_DIR "lib/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages")
+install(TARGETS gtsam_vio_py DESTINATION "${VIO_PYTHON_INSTALL_DIR}")
+# `source install/setup.bash` puts that directory on PYTHONPATH.
+ament_environment_hooks("${ament_cmake_package_templates_ENVIRONMENT_HOOK_PYTHONPATH}")
 
 # ---- tests ----
 if(BUILD_TESTING)

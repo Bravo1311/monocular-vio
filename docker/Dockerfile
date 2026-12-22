@@ -86,6 +86,10 @@ RUN python3 -m venv --system-site-packages /opt/venv && \
         numpy opencv-python PyYAML pytest && \
     echo /ws/src/monocular-vio/src > \
         "$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/monocular_vio_src.pth"
+# pybind11 for our module comes from pip (3.1), not apt: Ubuntu's 2.11 predates
+# NumPy 2 and its NumPy/Eigen conversions segfault with the venv's NumPy 2.x
+# (lesson 8.4). gtsam_vio's CMake requires >= 2.12 and asks the venv for it.
+RUN /opt/venv/bin/pip install --no-cache-dir pybind11==3.1.0
 # ROS's launch_testing pytest plugin is visible through the system site
 # packages and is incompatible with pytest 9; we use no pytest plugins.
 ENV PATH=/opt/venv/bin:${PATH} \

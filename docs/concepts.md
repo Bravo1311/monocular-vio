@@ -647,3 +647,32 @@ Why gating the newest keyframe works:
 iSAM2's damped Dogleg steps instead of Gauss-Newton changed little. The real
 frontend's PnP RANSAC already drops most wrong matches before a keyframe is
 made; the backend gate is the second line of defence.
+
+## 21. Python ↔ C++ with pybind11: two layers, and the NumPy 2 trap
+
+Lesson 8.4. The frontend (Python) calls the backend (C++) through a compiled
+module, `gtsam_vio_py` — a `.so` that `import` loads like `cv2` or `numpy`.
+
+```
+frontend   backend.add(keyframe)                     Keyframe objects, frame indices
+backend.py  core.add_keyframe(k, ns, R, t, ids, px)  bookkeeping: bootstrap pair, numbering, segments
+bindings.cpp  ns -> s, (R,t) -> Pose3, arrays -> Observations     the ONLY place conventions meet
+VioCore     addKeyframe(k, t, Pose3, observations)
+```
+
+- **Conventions live in C++** (`pose_conversions`): the C++ ROS node will need them
+  anyway, `toGtsamPose` validates the pose, and two copies of a formula drift apart.
+- **Frame index -> backend k:** `initialize` creates X(0), X(1); the frontend's
+  keyframes are frames 0, 7, 15, ... The wrapper maps them, and maps a keyframe only
+  after `add_keyframe` succeeded, so a refused keyframe leaves no gap.
+- **New segment -> new VioCore:** a new world frame and a new unit of length.
+- **Exceptions cross over:** `std::invalid_argument` -> `ValueError`,
+  `std::runtime_error` -> `RuntimeError`.
+
+**The trap:** Ubuntu's apt pybind11 (2.11) predates NumPy 2. With the venv's
+NumPy 2.x, its array conversion segfaults inside the first call that passes a
+NumPy array — while every C++ test passes. Under a debugger started with the
+system Python (NumPy 1.26) it "worked", which hid the cause. Fix: pybind11 3.1
+from pip; `CMakeLists.txt` requires >= 2.12, so an old one fails at configure
+time instead of crashing at run time.
+
