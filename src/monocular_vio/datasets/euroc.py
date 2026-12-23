@@ -296,3 +296,142 @@ def read_cam0_extrinsics(sequence_dir: str | Path) -> np.ndarray:
     if np.abs(R.T @ R - np.eye(3)).max() > 1e-6 or np.linalg.det(R) <= 0:
         raise ValueError(f"{yaml_path}: T_BS rotation block is not a proper rotation")
     return T_BS
+
+
+@dataclass(frozen=True)
+class ImuData:
+    """IMU samples in the IMU (body) frame, one row per sample (lesson 9.1).
+
+    timestamps_ns: int64 (N,), strictly increasing, in the same clock as cam0.
+    gyro: float64 (N, 3), angular velocity [rad/s].
+    accel: float64 (N, 3), specific force [m/s^2]: at rest it reads +9.81 along
+        the body's "up", because it measures the reaction to gravity.
+    """
+
+    timestamps_ns: np.ndarray
+    gyro: np.ndarray
+    accel: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.timestamps_ns)
+
+
+def read_imu(sequence_dir: str | Path) -> ImuData:
+    """Read imu0/data.csv: timestamp, gyro x/y/z [rad/s], accel x/y/z [m/s^2].
+
+    Raises:
+        FileNotFoundError: If the CSV is missing.
+        ValueError: If a row is malformed or not finite, the file has no data
+            rows, or timestamps are not strictly increasing.
+    """
+    sequence_dir = Path(sequence_dir).expanduser().resolve()
+    csv_path = sequence_dir / "mav0" / "imu0" / "data.csv"
+    timestamps: list[int] = []
+    samples: list[list[float]] = []
+
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream)
+        for row in reader:
+            if not row or (len(row) == 1 and not row[0].strip()):
+                continue
+            if row[0].lstrip().startswith("#"):
+                continue
+
+            location = f"{csv_path}:{reader.line_num}"
+            if len(row) != 7:
+                raise ValueError(f"{location}: expected 7 columns, got {len(row)}")
+            try:
+                timestamp = int(row[0].strip())
+                values = [float(field) for field in row[1:]]
+            except ValueError as error:
+                raise ValueError(f"{location}: {error}") from error
+            if not np.isfinite(values).all():
+                raise ValueError(f"{location}: IMU values must be finite")
+            if timestamps and timestamp <= timestamps[-1]:
+                raise ValueError(f"{location}: timestamps must be strictly increasing")
+            timestamps.append(timestamp)
+            samples.append(values)
+
+    if not timestamps:
+        raise ValueError(f"No IMU rows found in {csv_path}")
+    array = np.array(samples, dtype=np.float64)
+    return ImuData(np.array(timestamps, dtype=np.int64), array[:, :3], array[:, 3:])
+
+
+@dataclass(frozen=True)
+class ImuNoise:
+    """Continuous-time IMU noise from imu0/sensor.yaml (Kalibr convention).
+
+    gyro_noise_density [rad/s/sqrt(Hz)] and accel_noise_density [m/s^2/sqrt(Hz)]:
+        white measurement noise. GTSAM's PreintegrationParams takes their squares
+        as gyroscopeCovariance / accelerometerCovariance (continuous time).
+    gyro_random_walk [rad/s^2/sqrt(Hz)] and accel_random_walk [m/s^3/sqrt(Hz)]:
+        how fast the biases wander; over a keyframe interval dt the bias changes
+        with sigma = random_walk * sqrt(dt) (the bias BetweenFactor's noise).
+    rate_hz: nominal sample rate.
+    """
+
+    gyro_noise_density: float
+    gyro_random_walk: float
+    accel_noise_density: float
+    accel_random_walk: float
+    rate_hz: float
+
+
+def read_imu_noise(sequence_dir: str | Path) -> ImuNoise:
+    """Read the IMU noise parameters from imu0/sensor.yaml.
+
+    EuRoC defines the body frame as the IMU frame, so imu0's T_BS must be the
+    identity; the camera's pose in that frame is read_cam0_extrinsics().
+
+    Raises:
+        FileNotFoundError: If sensor.yaml is missing.
+        ValueError: If the file is not an IMU description, a parameter is missing
+            or not a positive finite number, or T_BS is not the identity.
+    """
+    sequence_dir = Path(sequence_dir).expanduser().resolve()
+    yaml_path = sequence_dir / "mav0" / "imu0" / "sensor.yaml"
+    with yaml_path.open(encoding="utf-8-sig") as stream:
+        try:
+            data = yaml.safe_load(stream)
+        except yaml.YAMLError as error:
+            raise ValueError(f"{yaml_path}: invalid YAML") from error
+    if not isinstance(data, dict) or data.get("sensor_type") != "imu":
+        raise ValueError(f"{yaml_path}: expected sensor_type 'imu'")
+
+    keys = ("gyroscope_noise_density", "gyroscope_random_walk",
+            "accelerometer_noise_density", "accelerometer_random_walk", "rate_hz")
+    values = []
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not np.isfinite(value) or value <= 0:
+            raise ValueError(f"{yaml_path}: {key} must be a positive number")
+        values.append(float(value))
+
+    block = data.get("T_BS")
+    T_BS = np.array(block.get("data", []) if isinstance(block, dict) else [], dtype=np.float64)
+    if T_BS.size != 16 or not np.allclose(T_BS.reshape(4, 4), np.eye(4)):
+        raise ValueError(f"{yaml_path}: expected T_BS = identity (body frame = IMU frame)")
+    return ImuNoise(*values)
+
+
+def imu_between(imu: ImuData, t0_ns: int, t1_ns: int) -> ImuData:
+    """The samples needed to integrate the IMU from t0_ns to t1_ns.
+
+    From the last sample at or before t0_ns to the last sample before t1_ns.
+    Each sample holds until the next one (zero-order hold), so the first one
+    covers [t0_ns, next sample) and the last one covers [its time, t1_ns).
+
+    Raises:
+        ValueError: If t0_ns >= t1_ns, or the IMU does not cover [t0_ns, t1_ns]
+            (no sample at or before t0_ns, or none at or after t1_ns).
+    """
+    if t0_ns >= t1_ns:
+        raise ValueError("Expected t0_ns < t1_ns")
+    times = imu.timestamps_ns
+    if times[0] > t0_ns or times[-1] < t1_ns:
+        raise ValueError("IMU data does not cover the requested interval")
+    first = int(np.searchsorted(times, t0_ns, side="right")) - 1   # last sample <= t0
+    end = int(np.searchsorted(times, t1_ns, side="left"))          # first sample >= t1
+    return ImuData(times[first:end], imu.gyro[first:end], imu.accel[first:end])
