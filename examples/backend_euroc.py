@@ -18,8 +18,8 @@ evaluate_trajectory.py), so like is compared with like:
 
 With --closed-loop (lesson 8.5b) the frontend hears back: after every keyframe
 the backend accepted, MonocularVO.apply_correction moves the frontend into the
-backend's frame (optimized pose of that keyframe, optimized landmarks), so the
-frontend's next frames are tracked against the backend's map.
+backend's frame (the optimized pose of that keyframe; its landmarks move with
+it), so the frontend no longer drifts away from the backend.
 
 If the backend refuses a keyframe (too few known landmarks), it is restarted
 from the frontend's current state: the last two keyframes and the frontend's
@@ -100,11 +100,17 @@ def main():
         in_window[:] = still
 
     def feed_back(keyframe):
-        """Closed loop: move the frontend onto the backend's estimate of this keyframe."""
+        """Closed loop: move the frontend onto the backend's estimate of this keyframe.
+
+        Pose only: no backend landmarks are sent ({}), so apply_correction moves
+        every frontend landmark rigidly. Copying the backend's landmarks made the
+        frontend worse (MH_01 0.153 m vs 0.093 m) and broke it right after the
+        bootstrap, where two close views barely fix a landmark's depth
+        (docs/concepts.md section 25).
+        """
         if not args.closed_loop:
             return
-        landmarks = {j: backend.landmark(j) for j in vo.landmarks if backend.core.has_landmark(j)}
-        vo.apply_correction(backend.pose(keyframe.index), landmarks)
+        vo.apply_correction(backend.pose(keyframe.index), {})
 
     def restart_from_frontend(reason):
         """Re-bootstrap the backend on the last two frontend keyframes (same world frame, scale)."""

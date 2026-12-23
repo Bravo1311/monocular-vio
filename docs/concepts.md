@@ -762,3 +762,40 @@ Explicit conversions arrive with the IMU and PX4:
   sending our pose to PX4 converts gravity-aligned world -> NED and camera (RDF) ->
   body (FRD) via the camera mount extrinsics. That conversion belongs in the
   bridge, not in the VO or the backend.
+
+## 25. Closing the loop (8.5b): pose only, and snap every rotation
+
+After every keyframe the backend accepted, `MonocularVO.apply_correction` slides
+the whole frontend (pose, landmarks, keyframe and anchor poses) so its current
+camera lands on the backend's optimized pose: one rigid correction, so the
+camera still sees every landmark where it did. MH_01, scored like the open loop
+(split at frame 1135, one Sim(3) per part):
+
+```
+                        open loop   closed: pose only   closed: + backend landmarks (>= 8 kf)
+frontend, every frame    0.235 m        0.093 m              0.153 m
+backend smoothed         0.128 m        0.075 m              0.132 m
+tracking lost             yes (1135)     never                never
+```
+(Experiments with the snap in Python. The final code, snap in C++, pose only:
+frontend 0.127 m, backend smoothed 0.103 m, 0 refused. A tiny numerical change
+alters which frames become keyframes, so single runs differ by a few cm: compare
+configurations by clear gaps, or over several sequences, not by the third decimal.)
+One alignment over the whole (now unbroken) flight gives 0.262 m: the two halves'
+scales differ ~8 %. Monocular scale drift, which the IMU fixes (lesson 9); the open
+loop hid it behind its restart.
+
+**Don't copy the backend's landmarks (yet).** Right after the bootstrap the backend
+has two views 0.15 s apart, which barely fix a landmark's depth: its values moved
+a median 3.3 units from the frontend's, were not better, and copying them broke
+the backend at frame 43. Later, landmarks seen from only a few close keyframes
+have the same problem. Sending only well-observed landmarks needs a per-landmark
+observation count from C++.
+
+**Snap rotations at the border.** A rotation is off from exact (`RᵀR = I`) by
+~1e-16. In the closed loop the guess `motion.R @ anchor.R` multiplies two matrices
+whose errors are the same (the frontend's keyframe pose IS the backend's), the
+backend keeps the result, and it becomes the next anchor: the error doubled every
+keyframe until `checkPose` rejected it (1.5e-6 at frame 167). GTSAM's `Pose3`
+constructor keeps a matrix as given, so `toGtsamPose` now snaps R to the nearest
+exact rotation (`Rot3::ClosestTo`, an SVD) after `checkPose` accepts it.

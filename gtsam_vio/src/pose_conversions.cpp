@@ -29,13 +29,12 @@ namespace gtsam_vio
 
   // Frontend (world -> camera: R, t) to GTSAM (camera -> world): R_wc = R^T, p_wc = -R^T t.
   // Throws if the pose is not finite or R is not a proper rotation.
+  // exact nearest rotation, so round-off cannot pile up in the backend (lesson 8.5b).
   gtsam::Pose3 toGtsamPose(const WorldToCamera & pose)
   {
     checkPose(pose);
-    Eigen::Matrix4d T_wc = Eigen::Matrix4d::Identity();
-    T_wc.block<3, 3>(0, 0) = pose.R.transpose();
-    T_wc.block<3, 1>(0, 3) = -pose.R.transpose() * pose.t;
-    return gtsam::Pose3(T_wc);
+    const gtsam::Rot3 R_wc = gtsam::Rot3::ClosestTo(pose.R.transpose());
+    return gtsam::Pose3(R_wc, gtsam::Point3(-(R_wc.matrix() * pose.t)));
   }
 
   // GTSAM (camera -> world) back to the frontend's world -> camera: the same formula.

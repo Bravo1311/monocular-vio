@@ -118,3 +118,16 @@ TEST(PoseConversions, RejectsMatricesThatAreNotRotations)
   mirrored.R(0, 0) = -1.0;
   EXPECT_THROW(toGtsamPose(mirrored), std::invalid_argument);
 }
+
+// Lesson 8.5b: round-off in R must not survive into the backend. In the closed
+// loop it doubled at every keyframe until checkPose rejected the pose (frame 167).
+TEST(PoseConversions, SnapsANearlyExactRotationToAnExactOne)
+{
+  WorldToCamera pose = frontendPose({2, 0, 1}, 30);
+  pose.R(0, 1) += 5e-8; // far above round-off, still accepted (tolerance 1e-6)
+  const gtsam::Pose3 T_wc = toGtsamPose(pose);
+  const Eigen::Matrix3d R_wc = T_wc.rotation().matrix();
+  EXPECT_LT((R_wc.transpose() * R_wc - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff(), 1e-14);
+  EXPECT_TRUE(R_wc.isApprox(yaw(30), 1e-7));
+  EXPECT_TRUE(T_wc.translation().isApprox(Eigen::Vector3d(2, 0, 1), 1e-6)) << "got " << T_wc.translation().transpose();
+}
