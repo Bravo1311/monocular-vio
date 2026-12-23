@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include <gtsam/nonlinear/Values.h>
 #include <gtsam/nonlinear/IncrementalFixedLagSmoother.h>
 
+#include "gtsam_vio/imu_preintegration.hpp"
 #include "gtsam_vio/landmark_manager.hpp"
 #include "gtsam_vio/types.hpp"
 #include "gtsam_vio/vio_params.hpp"
@@ -63,9 +65,12 @@ namespace gtsam_vio
      * @brief Creates the fixed-lag smoother.
      * @param K Pinhole calibration.
      * @param lag_s Window length [s].
+     * @param imu_noise IMU noise (lesson 9.3). Given: visual-inertial, initialize()
+     *        and addPose() then require their IMU parts. Omitted: vision only.
      */
     explicit IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K,
-                                         double lag_s = VioConstants::kSmootherLagSec);
+                                         double lag_s = VioConstants::kSmootherLagSec,
+                                         std::optional<ImuNoiseParams> imu_noise = std::nullopt);
 
     /**
      * @brief First update: the bootstrap pair and the landmarks it saw.
@@ -87,11 +92,16 @@ namespace gtsam_vio
      * @param T_wc0, T_wc1 Bootstrap keyframe poses (camera -> world).
      * @param landmark_guesses Initial position of each landmark to add, by index.
      * @param observations Observations of keyframes 0 and 1.
-     * @throws std::logic_error If called twice.
+     * @param imu Visual-inertial only (lesson 9.3): adds V(0), V(1), B(0), B(1), priors
+     *        on V(0) and B(0) (kVelocityPriorSigma, kAccel/GyroBiasPriorSigma), the
+     *        ImuFactor 0 -> 1 and the bias random walk B(0) -> B(1). The world must be
+     *        z-up and metric (oracle init until lesson 10).
+     * @throws std::logic_error If called twice, or imu does not match the constructor's mode.
      */
     void initialize(double t0, const gtsam::Pose3 & T_wc0, double t1, const gtsam::Pose3 & T_wc1,
                     const std::map<std::size_t, gtsam::Point3> & landmark_guesses,
-                    const std::vector<Observation> & observations);
+                    const std::vector<Observation> & observations,
+                    const std::optional<ImuBootstrap> & imu = std::nullopt);
 
     /**
      * @brief Adds one keyframe and its observations of landmarks already in the graph.
@@ -107,12 +117,17 @@ namespace gtsam_vio
      * @param t Time of the keyframe [s]; must not decrease.
      * @param pose_guess Initial value of X(k), e.g. the frontend's PnP pose.
      * @param observations Observations of this keyframe.
+     * @param imu Visual-inertial only (lesson 9.3): adds V(k) and B(k) (timestamps t),
+     *        the ImuFactor X(k-1), V(k-1) -> X(k), V(k) with bias B(k-1), and the bias
+     *        random walk B(k-1) -> B(k) (sigma random_walk * sqrt(dt)).
      * @return Number of projection factors added.
-     * @throws std::logic_error If not initialized.
+     * @throws std::logic_error If not initialized, imu does not match the constructor's
+     *         mode, or (visual-inertial) X(k-1) is not in the window.
      * @throws std::runtime_error If too few usable observations.
      */
     std::size_t addPose(std::size_t keyframe, double t, const gtsam::Pose3 & pose_guess,
-                            const std::vector<Observation> & observations);
+                        const std::vector<Observation> & observations,
+                        const std::optional<ImuStep> & imu = std::nullopt);
 
     /**
      * @brief Adds landmarks created by the LandmarkManager, with their observations.
@@ -153,6 +168,12 @@ namespace gtsam_vio
 
     /// Current estimate of L(landmark). Throws if the landmark is not in the graph.
     gtsam::Point3 landmark(std::size_t landmark) const;
+    /// True if constructed with IMU noise (visual-inertial).
+    bool hasImu() const { return imu_noise_.has_value(); }
+    /// Current estimate of V(keyframe) [m/s, world]. Throws if not in the graph.
+    gtsam::Vector3 velocity(std::size_t keyframe) const;
+    /// Current estimate of B(keyframe). Throws if not in the graph.
+    gtsam::imuBias::ConstantBias bias(std::size_t keyframe) const;
 
     /// True if L(landmark) is in the window (added and not yet marginalized).
     bool hasLandmark(std::size_t landmark) const { return landmarks_.count(landmark) > 0; }
@@ -210,6 +231,10 @@ namespace gtsam_vio
     gtsam::SharedNoiseModel anchor_noise_; ///< Isotropic VioConstants::kAnchorPriorSigma, 6D.
     gtsam::SharedNoiseModel scale_noise_;  ///< Isotropic VioConstants::kScaleAnchorSigma, 1D.
     std::set<std::size_t> landmarks_;    ///< Landmark indices that have an L(j) in the window.
+    std::optional<ImuNoiseParams> imu_noise_; ///< Set: visual-inertial (lesson 9.3).
+
+    /// Bias random walk over dt: sigma = random_walk * sqrt(dt), accelerometer then gyroscope.
+    gtsam::SharedNoiseModel biasWalkNoise(double dt) const;
     bool initialized_{false};
   };
 

@@ -37,12 +37,14 @@ ATE **0.235 m** on EuRoC MH_01 (lesson 5, two segments, per-segment Sim(3)).
 
 | # | Lesson | Content | Status |
 |---|---|---|---|
-| 9.1 | IMU data and noise | EuRoC IMU reader (int64 ns), `T_BS` camera↔IMU extrinsics, noise densities and random walks from the dataset YAML | ⬜ |
-| 9.2 | Preintegration | `PreintegratedImuMeasurements` / `PreintegratedCombinedMeasurements` between keyframes (thesis `fusion_core` pattern), states X/V/B | ⬜ |
+| 9.1 | IMU data and noise | EuRoC IMU reader (int64 ns), `T_BS` camera↔IMU extrinsics, noise densities and random walks from the dataset YAML | ✅ |
+| 9.2 | Preintegration | `PreintegratedImuMeasurements` / `PreintegratedCombinedMeasurements` between keyframes (thesis `fusion_core` pattern), states X/V/B | ✅ |
 | 9.3 | Visual-inertial graph | `ImuFactor` + bias `BetweenFactor` + projection factors in the same fixed-lag smoother; body vs camera frame (projection factor with `body_P_sensor`) | ⬜ |
 | 9.4 | What the IMU buys | gauge drops from 7 to 4 DOF (gravity fixes roll/pitch, accelerometer fixes scale); metric scale on EuRoC | ⬜ |
 
 SOTA references: Forster et al. on-manifold preintegration (GTSAM), VINS-Mono, OKVIS, Kimera-VIO.
+
+Decisions (2026-12-23): `X(k)` stays the camera pose, the IMU enters through `PreintegrationParams::body_P_sensor` (= inverse of cam0's `T_BS`); until lesson 10, gravity, scale and initial velocity/bias come from ground truth ("oracle init", labelled as such).
 
 ## 10. Visual-inertial initialization
 

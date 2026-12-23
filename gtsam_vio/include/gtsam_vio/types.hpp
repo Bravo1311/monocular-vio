@@ -15,6 +15,8 @@ namespace gtsam_vio
 
   using gtsam::symbol_shorthand::L; ///< Key generator for landmark variables (Point3).
   using gtsam::symbol_shorthand::X; ///< Key generator for keyframe pose variables (Pose3, camera -> world).
+  using gtsam::symbol_shorthand::V; ///< Key generator for camera velocities (Vector3, world frame) [m/s] (lesson 9.3).
+  using gtsam::symbol_shorthand::B; ///< Key generator for IMU biases (imuBias::ConstantBias) (lesson 9.3).
 
   /**
    * @brief A camera pose in the frontend's convention (world -> camera, OpenCV).

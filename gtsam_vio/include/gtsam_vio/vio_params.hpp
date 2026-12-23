@@ -61,6 +61,13 @@ namespace gtsam_vio
     /// Fixed-lag window [s]: variables last touched longer ago are marginalized.
     /// 2 s at ~5 keyframes/s keeps ~10 keyframes (VINS-Mono's window is 10).
     static constexpr double kSmootherLagSec = 4.0;
+
+    // IMU (lesson 9)
+    static constexpr double kGravity = 9.81;                  ///< Magnitude of gravity [m/s^2]; navigation frame is z-up.
+    static constexpr double kImuIntegrationSigma = 1e-4;      ///< Std of the preintegration's own integration error (continuous time).
+    static constexpr double kVelocityPriorSigma = 0.05;       ///< Std of the prior on V(0) [m/s] (oracle velocity until lesson 10).
+    static constexpr double kAccelBiasPriorSigma = 0.1;       ///< Std of the prior on B(0)'s accelerometer part [m/s^2].
+    static constexpr double kGyroBiasPriorSigma = 0.01;       ///< Std of the prior on B(0)'s gyroscope part [rad/s].
     static constexpr double kRelinearizeThreshold = 0.01; ///< Relinearize a variable once its update exceeds this.
     static constexpr int kRelinearizeSkip = 1;            ///< Check for relinearization every N updates.
     static constexpr std::size_t kMinKeyframeObservations = 6; ///< A pose needs >= 3 points (2 equations each) for 6 DOF; use some margin.

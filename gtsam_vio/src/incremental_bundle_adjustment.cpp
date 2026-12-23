@@ -5,7 +5,11 @@
 
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
+#include <cmath>
+
+#include <gtsam/navigation/ImuFactor.h>
 #include <gtsam/sam/RangeFactor.h>
+#include <gtsam/slam/BetweenFactor.h>
 #include <gtsam/slam/ProjectionFactor.h>
 
 #include "gtsam_vio/vio_params.hpp"
@@ -36,14 +40,26 @@ namespace gtsam_vio
 
   // Constructor: creates the fixed-lag smoother (window lag_s) and the three noise
   // models every factor uses (Huber pixel noise, X(0) anchor, baseline scale).
-  IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K, double lag_s)
+  IncrementalBundleAdjustment::IncrementalBundleAdjustment(gtsam::Cal3_S2::shared_ptr K, double lag_s,
+                                                           std::optional<ImuNoiseParams> imu_noise)
       : smoother_(lag_s, makeIsam2Params()),
         K_(std::move(K)),
         pixel_noise_(gtsam::noiseModel::Robust::Create(
             gtsam::noiseModel::mEstimator::Huber::Create(VioConstants::kHuberK), gtsam::noiseModel::Isotropic::Sigma(2, VioConstants::kPixelSigma))),
         anchor_noise_(gtsam::noiseModel::Isotropic::Sigma(6, VioConstants::kAnchorPriorSigma)),
-        scale_noise_(gtsam::noiseModel::Isotropic::Sigma(1, VioConstants::kScaleAnchorSigma))
+        scale_noise_(gtsam::noiseModel::Isotropic::Sigma(1, VioConstants::kScaleAnchorSigma)),
+        imu_noise_(imu_noise)
   {
+  }
+
+  // Bias random walk over dt (continuous-time walk -> discrete sigma): accelerometer part, then gyroscope.
+  gtsam::SharedNoiseModel IncrementalBundleAdjustment::biasWalkNoise(double dt) const
+  {
+    const double root = std::sqrt(dt);
+    gtsam::Vector6 sigmas;
+    sigmas << gtsam::Vector3::Constant(imu_noise_->accel_random_walk * root),
+        gtsam::Vector3::Constant(imu_noise_->gyro_random_walk * root);
+    return gtsam::noiseModel::Diagonal::Sigmas(sigmas);
   }
 
   // First update: X(0), X(1), the bootstrap landmarks and their projection factors,
@@ -51,11 +67,15 @@ namespace gtsam_vio
   void IncrementalBundleAdjustment::initialize(
       double t0, const gtsam::Pose3 &T_wc0, double t1, const gtsam::Pose3 &T_wc1,
       const std::map<std::size_t, gtsam::Point3> &landmark_guesses,
-      const std::vector<Observation> &observations)
+      const std::vector<Observation> &observations, const std::optional<ImuBootstrap> &imu)
   {
     if (initialized_)
     {
       throw std::logic_error("IncrementalBundleAdjustment is already initialized");
+    }
+    if (imu.has_value() != hasImu())
+    {
+      throw std::logic_error("initialize(): IMU data given without IMU noise, or missing with it");
     }
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
@@ -93,7 +113,29 @@ namespace gtsam_vio
       }
     }
 
-    // 4. Hand everything to the smoother in one update
+    // 4. IMU (lesson 9.3): V(0), V(1), B(0), B(1); priors on V(0) and B(0) (the
+    //    world is z-up and metric); IMU factor and bias walk from keyframe 0 to 1
+    if (imu)
+    {
+      new_values.insert(V(0), imu->v0);
+      new_values.insert(V(1), imu->v1);
+      new_values.insert(B(0), imu->bias);
+      new_values.insert(B(1), imu->bias);
+      new_timestamps[V(0)] = t0;
+      new_timestamps[B(0)] = t0;
+      new_timestamps[V(1)] = t1;
+      new_timestamps[B(1)] = t1;
+      new_factors.addPrior(V(0), imu->v0, gtsam::noiseModel::Isotropic::Sigma(3, VioConstants::kVelocityPriorSigma));
+      gtsam::Vector6 bias_sigmas;
+      bias_sigmas << gtsam::Vector3::Constant(VioConstants::kAccelBiasPriorSigma),
+          gtsam::Vector3::Constant(VioConstants::kGyroBiasPriorSigma);
+      new_factors.addPrior(B(0), imu->bias, gtsam::noiseModel::Diagonal::Sigmas(bias_sigmas));
+      new_factors.emplace_shared<gtsam::ImuFactor>(X(0), V(0), X(1), V(1), B(0), imu->pim01);
+      new_factors.emplace_shared<gtsam::BetweenFactor<gtsam::imuBias::ConstantBias>>(
+          B(0), B(1), gtsam::imuBias::ConstantBias(), biasWalkNoise(imu->pim01.deltaTij()));
+    }
+
+    // 5. Hand everything to the smoother in one update
     update(new_factors, new_values, new_timestamps);
     initialized_ = true;
   }
@@ -103,11 +145,19 @@ namespace gtsam_vio
   // nothing, if fewer than kMinKeyframeObservations such observations.
   std::size_t IncrementalBundleAdjustment::addPose(
       std::size_t keyframe, double t, const gtsam::Pose3 &pose_guess,
-      const std::vector<Observation> &observations)
+      const std::vector<Observation> &observations, const std::optional<ImuStep> &imu)
   {
     if (!initialized_)
     {
       throw std::logic_error("Call initialize() before addPose()");
+    }
+    if (imu.has_value() != hasImu())
+    {
+      throw std::logic_error("addPose(): IMU data given without IMU noise, or missing with it");
+    }
+    if (imu && (keyframe == 0 || !hasPose(keyframe - 1)))
+    {
+      throw std::logic_error("addPose(): the IMU factor needs X(k-1) in the window");
     }
     gtsam::NonlinearFactorGraph new_factors;
     gtsam::Values new_values;
@@ -136,6 +186,25 @@ namespace gtsam_vio
     // 3. Only the new pose is a new variable; its landmarks are already inside ISAM2
     new_values.insert(X(keyframe), pose_guess);
     new_timestamps[X(keyframe)] = t;
+
+    // 4. IMU (lesson 9.3): V(k) and B(k), the IMU factor from k-1, the bias random walk
+    if (imu)
+    {
+      const std::size_t prev = keyframe - 1;
+
+      // New variables: only this keyframe's. V(prev) and B(prev) are already in the graph
+      new_values.insert(V(keyframe), imu->velocity_guess);
+      new_values.insert(B(keyframe), bias(prev));
+      new_timestamps[V(keyframe)] = t;
+      new_timestamps[B(keyframe)] = t;
+
+      // IMU readings k-1 -> k, corrected with the bias at the start of the interval
+      new_factors.emplace_shared<gtsam::ImuFactor>(X(prev), V(prev), X(keyframe), V(keyframe), B(prev), imu->pim);
+      // Bias random walk: B(k) - B(prev) ~ 0, sigma = random_walk * sqrt(dt)
+      new_factors.emplace_shared<gtsam::BetweenFactor<gtsam::imuBias::ConstantBias>>(
+          B(prev), B(keyframe), gtsam::imuBias::ConstantBias(), biasWalkNoise(imu->pim.deltaTij()));
+    }
+
     update(new_factors, new_values, new_timestamps);
     return added;
   }
@@ -229,6 +298,18 @@ namespace gtsam_vio
     return smoother_.calculateEstimate<gtsam::Pose3>(X(keyframe));
   }
 
+  // Current best estimate of V(keyframe). Throws if it is not in the window.
+  gtsam::Vector3 IncrementalBundleAdjustment::velocity(std::size_t keyframe) const
+  {
+    return smoother_.calculateEstimate<gtsam::Vector3>(V(keyframe));
+  }
+
+  // Current best estimate of B(keyframe). Throws if it is not in the window.
+  gtsam::imuBias::ConstantBias IncrementalBundleAdjustment::bias(std::size_t keyframe) const
+  {
+    return smoother_.calculateEstimate<gtsam::imuBias::ConstantBias>(B(keyframe));
+  }
+
   // Current best estimate of L(landmark). Throws if it is not in the window.
   gtsam::Point3 IncrementalBundleAdjustment::landmark(std::size_t landmark) const
   {
@@ -301,7 +382,7 @@ namespace gtsam_vio
                            projection->measured()});                  // the measured pixel
       }
     }
-    
+
     // 4. One update: no new data, just the slots to remove (it also re-optimizes)
     if (!slots.empty())
     {

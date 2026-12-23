@@ -32,6 +32,7 @@ add_library(vio_core
   src/incremental_bundle_adjustment.cpp
   src/landmark_manager.cpp
   src/vio_core.cpp
+  src/imu_preintegration.cpp
 )
 target_link_libraries(vio_core gtsam gtsam_unstable Eigen3::Eigen)
 # Linked into the Python module (a shared object) below.
@@ -57,6 +58,12 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_landmark_manager test/test_landmark_manager.cpp)
   target_link_libraries(test_landmark_manager vio_core)
+
+  ament_add_gtest(test_imu_preintegration test/test_imu_preintegration.cpp)
+  target_link_libraries(test_imu_preintegration vio_core)
+
+  ament_add_gtest(test_visual_inertial test/test_visual_inertial.cpp)
+  target_link_libraries(test_visual_inertial vio_core)
 
   ament_add_gtest(test_vio_core test/test_vio_core.cpp)
   target_link_libraries(test_vio_core vio_core)
