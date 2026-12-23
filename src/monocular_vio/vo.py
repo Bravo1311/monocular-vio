@@ -269,6 +269,49 @@ class MonocularVO:
         reason = self._maybe_add_keyframe(observations, rejected)
         return self._result("tracking", int(keep.sum()), keyframe=reason)
 
+    def apply_correction(self, pose: Pose, landmarks: dict[int, np.ndarray]) -> None:
+        """Move the frontend into the backend's frame (lesson 8.5b, closing the loop).
+
+        Call right after the current frame became a keyframe and the backend
+        optimized it, so self.pose is that keyframe's pose in the frontend's frame.
+
+        pose: the backend's optimized pose of that keyframe (world-to-camera, backend frame).
+        landmarks: the backend's optimized positions (track ID -> world xyz) for some
+            of this frontend's landmarks; they replace the frontend's values.
+
+        Everything else the frontend keeps in its world frame moves by the same
+        correction (old self.pose -> pose): the other landmarks, every keyframe's
+        pose and every anchor's pose. Raises RuntimeError while not tracking.
+        """
+        
+        # 1. Only a tracking frontend has a pose and a map to correct
+        if self.pose is None:
+            raise RuntimeError("apply_correction needs a tracking frontend")
+        old = self.pose
+        
+        # 2. A pose p: the step from old to p, applied to the backend' pose
+        def move_pose(p: Pose) -> Pose:
+            step = p.relative_to(old)
+            return Pose(step.R @ pose.R, step.R @ pose.t + step.t)
+        
+        # 3. A point x: into the old camera, back out into the world from the backend's camera
+        def move_point(x: np.ndarray) -> np.ndarray:
+            x_cam = old.R @ x + old.t
+            return pose.R.T @ (x_cam - pose.t)
+        
+        # 4. Landmarks: the backend's value where it has one, otherwise moved
+        self.landmarks = {i: np.asarray(landmarks[i], dtype=np.float64) if i in landmarks 
+                            else move_point(x) for i, x in self.landmarks.items()}
+        
+        # 5. Every other pose the frontend keeps
+        for keyframe in self.keyframes:
+            keyframe.pose = move_pose(keyframe.pose)
+        for anchor in self._anchors:
+            anchor.pose = move_pose(anchor.pose)
+            
+        # 6. The current pose last: move_pose and move_point above still need the old one
+        self.pose = pose
+        
     def _maybe_add_keyframe(self, observations, rejected):
         """Store the current frame as a keyframe if keyframe_reason agrees.
 

@@ -735,3 +735,30 @@ globe, so the result always stays a valid pose.
 In every `smoother_.update()` (one Gauss-Newton step): linearize, solve one small
 vector per variable (6 per `X(k)`, 3 per `L(j)`), then `X(k).retract(ξ)` and
 `L(j) + δ`. Hence a projection factor's Jacobians are 2x6 (pose) and 2x3 (landmark).
+
+## 24. Which frames exist: no ENU (yet), and where axis conversions will come in
+
+**Our VO world is not ENU.** It is the first bootstrap camera's frame
+(`MonocularVO` docstring): origin at that camera, its axes (x right, y down,
+z forward: RDF, OpenCV), arbitrary scale. Every camera is RDF too, so a pose's
+`R, t` already says everything: there is no fixed axis swap between "world" and
+"camera". If camera 0 was tilted 20° down, the world is tilted 20° too: a camera
+alone cannot tell where up is.
+
+Camera -> world is written inline wherever needed, `Xw = Rᵀ (Xc − t)`:
+`Pose.center` (`−Rᵀt`, the camera origin), `_triangulate` (row-vector form
+`(x − t) @ R`), `apply_correction`'s `move_point`. In C++, `toGtsamPose` turns
+the pose around once at the border and GTSAM's `transformFrom` does it after that.
+
+| frame | axes | handled by |
+|---|---|---|
+| VO / backend world | camera 0's RDF, arbitrary scale | it *is* the world |
+| EuRoC ground truth | hall frame, z up | evaluation only: Umeyama's rotation absorbs it |
+| camera on the drone | `T_BS` (camera in IMU/body) | evaluation (camera offset `p_BC`); lesson 9 |
+
+Explicit conversions arrive with the IMU and PX4:
+- **Lesson 10:** gravity is measured, so the handover rotates the world to z-up and sets metres.
+- **PX4 bridge:** PX4 uses NED (local) and FRD (body), ROS uses ENU/FLU. The node
+  sending our pose to PX4 converts gravity-aligned world -> NED and camera (RDF) ->
+  body (FRD) via the camera mount extrinsics. That conversion belongs in the
+  bridge, not in the VO or the backend.

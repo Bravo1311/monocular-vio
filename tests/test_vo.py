@@ -2,9 +2,10 @@
 
 import cv2
 import numpy as np
+import pytest
 
 from monocular_vio.geometry import project_points
-from monocular_vio.vo import MonocularVO, estimate_pnp
+from monocular_vio.vo import MonocularVO, Pose, estimate_pnp
 
 
 def test_pnp_recovers_world_to_camera_pose_with_outliers():
@@ -182,3 +183,74 @@ def test_losing_tracking_clears_the_keyframes_of_that_segment():
     assert vo.keyframes == []
     assert update(np.arange(100, 150), 1.8).keyframe == "bootstrap"
     assert [kf.index for kf in vo.keyframes] == [2, 3]
+
+
+def _world_change(R_w, t_w):
+    """A rigid change of world frame, x_new = R_w @ x_old + t_w, applied to poses and points."""
+    def pose(p):                       # world -> camera, re-expressed in the new world
+        R = p.R @ R_w.T
+        return type(p)(R, p.t - R @ t_w)
+
+    def point(x):
+        return R_w @ x + t_w
+
+    return pose, point
+
+
+def test_apply_correction_moves_the_whole_frontend_into_the_backend_frame():
+    """Lesson 8.5b. The backend says the current keyframe is at `corrected`, in its
+    own frame. Every pose and point the frontend keeps moves by the same correction,
+    except landmarks the backend sent, which are taken as given."""
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)
+    assert update(np.arange(150), 0.8).keyframe == "bootstrap"   # tracks 100-149 wait in anchors
+    assert vo._anchors
+
+    move_pose, move_point = _world_change(cv2.Rodrigues(np.array([0.0, 0.17, 0.05]))[0],
+                                          np.array([0.3, -0.1, 0.2]))
+    corrected = move_pose(vo.pose)
+    landmarks_before = dict(vo.landmarks)
+    keyframes_before = [kf.pose for kf in vo.keyframes]
+    anchors_before = [anchor.pose for anchor in vo._anchors]
+    sent_id = min(vo.landmarks)
+    sent = move_point(vo.landmarks[sent_id]) + [0.05, 0.0, 0.0]   # the backend's (better) value
+
+    vo.apply_correction(corrected, {sent_id: sent})
+
+    np.testing.assert_allclose(vo.pose.R, corrected.R, atol=1e-12)
+    np.testing.assert_allclose(vo.pose.t, corrected.t, atol=1e-12)
+    np.testing.assert_allclose(vo.landmarks[sent_id], sent, atol=1e-12)
+    assert vo.landmarks.keys() == landmarks_before.keys()
+    for track_id, xyz in landmarks_before.items():
+        if track_id != sent_id:
+            np.testing.assert_allclose(vo.landmarks[track_id], move_point(xyz), atol=1e-9)
+    for kf, before in zip(vo.keyframes, keyframes_before, strict=True):
+        np.testing.assert_allclose(kf.pose.R, move_pose(before).R, atol=1e-9)
+        np.testing.assert_allclose(kf.pose.t, move_pose(before).t, atol=1e-9)
+    for anchor, before in zip(vo._anchors, anchors_before, strict=True):
+        np.testing.assert_allclose(anchor.pose.t, move_pose(before).t, atol=1e-9)
+
+    # Tracking goes on in the corrected frame: the camera at x = 1.2 is at 1.5 old
+    # units (bootstrap scale 0.8 -> 1), i.e. move_point([1.5, 0, 0]) in the new frame,
+    # and new landmarks are triangulated from the corrected anchors.
+    result = update(np.arange(150), 1.2)
+    assert result.status == "tracking"
+    np.testing.assert_allclose(result.pose.center, move_point(np.array([1.5, 0.0, 0.0])), atol=0.02)
+    new_ids = set(range(100, 150)) & vo.landmarks.keys()
+    assert len(new_ids) >= 25
+    xyz = vo.landmarks[min(new_ids)]
+    truth = move_point(1.25 * _synthetic_xyz(52)[min(new_ids)])     # same scene, old units -> new frame
+    np.testing.assert_allclose(xyz, truth, atol=0.05)
+
+
+def test_apply_correction_needs_a_tracking_frontend():
+    vo, update = _synthetic_vo_with_time(52)
+    update(np.arange(100), 0)                    # still initializing: no pose, no map
+    with pytest.raises(RuntimeError):
+        vo.apply_correction(Pose(np.eye(3), np.zeros(3)), {})
+
+
+def _synthetic_xyz(seed, count=150):
+    """The landmark positions _synthetic_vo_with_time(seed) uses, in metres."""
+    rng = np.random.default_rng(seed)
+    return rng.uniform([-2, -1.5, 4], [2, 1.5, 8], (count, 3))

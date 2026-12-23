@@ -16,6 +16,11 @@ evaluate_trajectory.py), so like is compared with like:
     keyframes.csv         one row per keyframe: what the backend did with it
                           (factors, outliers removed, landmarks created, window size, time)
 
+With --closed-loop (lesson 8.5b) the frontend hears back: after every keyframe
+the backend accepted, MonocularVO.apply_correction moves the frontend into the
+backend's frame (optimized pose of that keyframe, optimized landmarks), so the
+frontend's next frames are tracked against the backend's map.
+
 If the backend refuses a keyframe (too few known landmarks), it is restarted
 from the frontend's current state: the last two keyframes and the frontend's
 landmarks seen by both. It stays in the frontend's world frame and scale, so
@@ -58,6 +63,8 @@ def main():
     parser.add_argument("--frames", type=int, default=0, help="Stop after N frames (0: all)")
     parser.add_argument("--max-corners", type=int, default=500)
     parser.add_argument("--lag", type=float, default=4.0, help="Backend window length [s]")
+    parser.add_argument("--closed-loop", action="store_true",
+                        help="Feed the backend's pose and landmarks back into the frontend (lesson 8.5b)")
     args = parser.parse_args()
 
     records = read_cam0_index(args.sequence)
@@ -92,6 +99,13 @@ def main():
                 still.append((seg, kf, why))
         in_window[:] = still
 
+    def feed_back(keyframe):
+        """Closed loop: move the frontend onto the backend's estimate of this keyframe."""
+        if not args.closed_loop:
+            return
+        landmarks = {j: backend.landmark(j) for j in vo.landmarks if backend.core.has_landmark(j)}
+        vo.apply_correction(backend.pose(keyframe.index), landmarks)
+
     def restart_from_frontend(reason):
         """Re-bootstrap the backend on the last two frontend keyframes (same world frame, scale)."""
         first, second = vo.keyframes[-2], vo.keyframes[-1]
@@ -101,6 +115,7 @@ def main():
         backend.add(second, bootstrap_landmarks(vo, first, second))
         record_backend(first, reason)
         record_backend(second, reason)
+        feed_back(second)
 
     for index, record in enumerate(records):
         image = undistort_image(load_grayscale(record), intrinsics, distortion)
@@ -132,6 +147,7 @@ def main():
                 counts["outliers"] += stats["outliers_removed"]
                 counts["used"] += stats["observations_used"]
                 record_backend(kf, result.keyframe)
+                feed_back(kf)
                 log_rows.append([segment, kf.index, kf.timestamp_ns, result.keyframe, len(kf.observations),
                                  stats["observations_used"], stats["outliers_removed"], stats["landmarks_created"],
                                  backend.core.num_landmarks(), backend.core.num_poses(),
